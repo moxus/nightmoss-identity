@@ -4,6 +4,7 @@ import { IdentityServiceError } from "@nightmoss-identity/identity-services";
 import { createAccessTokenValidator } from "@nightmoss-identity/token-validation";
 import { createLocalJWKSet } from "jose";
 import Fastify, { type FastifyInstance } from "fastify";
+import { createAdminSessions } from "./admin-session.js";
 import {
   MANAGEMENT_AUDIENCE,
   type IdentityServerConfig,
@@ -72,26 +73,37 @@ export const buildServer = async (
     await identity.oidc.registerHttp(app);
     registerAdminAssets(app, basePath);
 
+    const accessTokens = createLiveAccountAccessTokenValidator(
+      createAccessTokenValidator({
+        issuer: config.issuer,
+        audiences: [MANAGEMENT_AUDIENCE],
+        algorithms: ["RS256"],
+        // Verified against the keys in this process: the server never has
+        // to reach its own public address.
+        keyResolver: createLocalJWKSet({
+          keys: identity.verificationKeys.keys.map((key) => ({ ...key })),
+        }),
+      }),
+      identity.service,
+    );
+    const adminSessions = createAdminSessions(
+      issuer,
+      basePath,
+      identity,
+      accessTokens,
+    );
+
     await registerIdentityManagementApi(app, {
       basePath,
       users: identity.lifecycle,
       ...(identity.serviceAccounts === undefined
         ? {}
         : { serviceAccounts: identity.serviceAccounts }),
-      accessTokens: createLiveAccountAccessTokenValidator(
-        createAccessTokenValidator({
-          issuer: config.issuer,
-          audiences: [MANAGEMENT_AUDIENCE],
-          algorithms: ["RS256"],
-          // Verified against the keys in this process: the server never has
-          // to reach its own public address.
-          keyResolver: createLocalJWKSet({
-            keys: identity.verificationKeys.keys.map((key) => ({ ...key })),
-          }),
-        }),
-        identity.service,
-      ),
+      accessTokens,
+      authorizeBrowserRequest: adminSessions.authorizeRequest,
     });
+
+    adminSessions.registerHttp(app);
 
     // Creates the first administrator. Only available while a bootstrap token
     // is configured and no administrator exists yet.

@@ -19,6 +19,8 @@ import { dirname } from "node:path";
 import { artifactStore } from "./artifact-store.js";
 import {
   ADMIN_CLI_CLIENT_ID,
+  ADMIN_WEB_CLIENT_ID,
+  adminCallbackUri,
   MANAGEMENT_AUDIENCE,
   MANAGEMENT_SCOPES,
   managementResource,
@@ -133,6 +135,15 @@ export const initializeIdentity = async (
             // Native loopback redirects match on any port.
             redirect_uris: ["http://127.0.0.1/callback"],
             grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            token_endpoint_auth_method: "none",
+          },
+          {
+            client_id: ADMIN_WEB_CLIENT_ID,
+            client_name: "Nightmoss Identity Console",
+            application_type: config.issuer.startsWith("https:") ? "web" : "native",
+            redirect_uris: [adminCallbackUri(config.issuer)],
+            grant_types: ["authorization_code"],
             response_types: ["code"],
             token_endpoint_auth_method: "none",
           },

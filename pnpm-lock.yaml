@@ -17,6 +17,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@nightmoss-identity/http-kit':
+        specifier: workspace:*
+        version: link:../../packages/http-kit
       '@nightmoss-identity/identity-api':
         specifier: workspace:*
         version: link:../../packages/identity-api

@@ -29,6 +29,8 @@ export interface IdentityManagementApiOptions {
   readonly users: IdentityUserLifecycleService;
   readonly serviceAccounts?: ServiceAccountService;
   readonly accessTokens: AccessTokenValidator;
+  /** Optional browser authentication, used only without an Authorization header. */
+  readonly authorizeBrowserRequest?: (request: FastifyRequest) => Promise<AccessTokenPrincipal>;
   readonly rateLimit?: Partial<RedemptionRateLimitOptions>;
   /**
    * Path prefix of the routes, normally the path of the issuer URL.
@@ -853,8 +855,10 @@ async function requireToken(
   options: IdentityManagementApiOptions,
   scope: "identity:users:read" | "identity:users:write",
 ): Promise<AccessTokenPrincipal> {
-  const principal = await options.accessTokens.validateBearer(
-    request.headers.authorization,
+  const principal = await (
+    request.headers.authorization === undefined && options.authorizeBrowserRequest !== undefined
+      ? options.authorizeBrowserRequest(request)
+      : options.accessTokens.validateBearer(request.headers.authorization)
   );
   consumePrincipalQuota(request, principal.subject);
   requireScopes(principal, [scope]);

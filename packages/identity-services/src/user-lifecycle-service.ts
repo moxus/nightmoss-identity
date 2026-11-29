@@ -104,6 +104,10 @@ export class IdentityUserLifecycleService {
   }
 
   public async isAdministrator(userId: UserId): Promise<boolean> {
+    return (await this.administratorAssignmentVersion(userId)) !== null;
+  }
+
+  public async administratorAssignmentVersion(userId: UserId): Promise<number | null> {
     const [user, assignment] = await Promise.all([
       this.#database.reads.users.findById(userId),
       this.#database.reads.administratorAssignments.findByUserId(userId),
@@ -112,7 +116,7 @@ export class IdentityUserLifecycleService {
       user?.kind === "human" &&
       user?.status === "active" &&
       isActiveIdentityAdministratorAssignment(assignment)
-    );
+    ) ? assignment.version : null;
   }
 
   public async createPendingUser(input: {

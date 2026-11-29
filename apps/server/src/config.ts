@@ -228,11 +228,12 @@ const parseClients = (value: unknown): ClientConfig[] => {
     const clientId = string(source.clientId, `${where}.clientId`);
     if (
       !CLIENT_ID.test(clientId) ||
+      clientId === ADMIN_WEB_CLIENT_ID ||
       clientId.startsWith("svc_") ||
       ids.has(clientId)
     )
       throw new ConfigurationError(
-        `${where}.clientId must be unique, 3-100 characters of letters, digits, ".", "_" or "-", and must not start with "svc_"`,
+        `${where}.clientId must be unique, 3-100 characters of letters, digits, ".", "_" or "-", and must not use a reserved client ID or start with "svc_"`,
       );
     ids.add(clientId);
     const redirectUris = strings(source.redirectUris, `${where}.redirectUris`);
@@ -285,6 +286,9 @@ export const MANAGEMENT_SCOPES = [
 ] as const;
 /** Built-in public client for administrators (loopback redirect, any port). */
 export const ADMIN_CLI_CLIENT_ID = "nightmoss-identity-cli";
+export const ADMIN_WEB_CLIENT_ID = "nightmoss-identity-console";
+export const adminCallbackUri = (issuer: string): string =>
+  `${issuer}/admin/callback`;
 
 export const loadConfig = (
   environment: Environment = process.env,

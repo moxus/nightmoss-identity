@@ -15,6 +15,7 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('dist-test', { recursive: true, force: true })\""
   },
   "dependencies": {
+    "@nightmoss-identity/http-kit": "workspace:*",
     "@nightmoss-identity/identity-api": "workspace:*",
     "@nightmoss-identity/identity-core": "workspace:*",
     "@nightmoss-identity/identity-oidc": "workspace:*",
