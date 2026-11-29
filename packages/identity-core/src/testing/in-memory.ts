@@ -290,6 +290,20 @@ function repositories(state: State): IdentityRepositories {
       },
     },
     oauthArtifacts: {
+      async insert(value) {
+        const key = artifactKey(value.model, value.id);
+        if (state.artifacts.has(key)) throw new IdentityAlreadyExistsError();
+        state.artifacts.set(key, clone(value));
+        return clone(value);
+      },
+      async listByModel(model, page) {
+        return paginate(
+          [...state.artifacts.values()].filter((item) => item.model === model),
+          page,
+          (item) => item.createdAt,
+          (item) => item.id,
+        );
+      },
       async upsert(value) {
         const key = artifactKey(value.model, value.id);
         const current = state.artifacts.get(key);

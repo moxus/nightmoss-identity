@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildServer } from "../src/app.js";
+import {
+  administratorToken,
+  bootstrap,
+  claims,
+  clientCredentials,
+  sha256,
+  signIn,
+  start,
+  WEB_SECRET,
+} from "./support.js";
+
+test("management registry persists writes, protects configured records, and supplies live issuer policy", async (t) => {
+  const harness = await start(t, {
+    environment: { IDENTITY_ALLOW_DYNAMIC_REGISTRATION: "true" },
+  });
+  const { app, base } = harness;
+  await bootstrap(harness);
+  const authorization = `Bearer ${await administratorToken(harness)}`;
+  const resources = `${base}/v1/resources`;
+  const applications = `${base}/v1/applications`;
+
+  assert.equal((await app.inject({ url: resources })).statusCode, 401);
+  const configured = await app.inject({
+    url: applications,
+    headers: { authorization },
+  });
+  assert.equal(configured.statusCode, 200, configured.body);
+  assert.match(configured.body, /"configured"/u);
+  assert.doesNotMatch(configured.body, /secretHash|sha256:/u);
+  assert.equal(
+    (
+      await app.inject({
+        method: "PATCH",
+        url: `${resources}/orders`,
+        headers: { authorization },
+        payload: { scopes: ["changed"] },
+      })
+    ).statusCode,
+    409,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: "PATCH",
+        url: `${applications}/wiki`,
+        headers: { authorization },
+        payload: { name: "Changed" },
+      })
+    ).statusCode,
+    409,
+  );
+
+  const indicator = "https://inventory.example.test/api";
+  const resource = {
+    name: "inventory",
+    resource: indicator,
+    audience: "inventory-api",
+    scopes: ["inventory:read", "inventory:write"],
+    serviceAccountScopes: ["inventory:read", "inventory:write"],
+    dynamicClientScopes: ["inventory:read"],
+  };
+  const created = await app.inject({
+    method: "POST",
+    url: resources,
+    headers: { authorization },
+    payload: resource,
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const duplicate = await app.inject({
+    method: "POST",
+    url: resources,
+    headers: { authorization },
+    payload: {
+      ...resource,
+      name: "other",
+      resource: "https://other.example.test/api",
+    },
+  });
+  assert.equal(duplicate.statusCode, 409, duplicate.body);
+
+  const clientId = "inventory-browser";
+  const redirectUri = "https://inventory.example.test/callback";
+  const registered = await app.inject({
+    method: "POST",
+    url: applications,
+    headers: { authorization },
+    payload: {
+      clientId,
+      redirectUris: [redirectUri],
+      secretHash: `sha256:${sha256(WEB_SECRET)}`,
+    },
+  });
+  assert.equal(registered.statusCode, 201, registered.body);
+  assert.doesNotMatch(registered.body, /secretHash|sha256:/u);
+  const tokens = await signIn(harness, {
+    clientId,
+    redirectUri,
+    clientSecret: WEB_SECRET,
+    scope: "openid inventory:write",
+    resource: indicator,
+  });
+  const token = claims(tokens.access_token!);
+  assert.equal(token.aud, resource.audience);
+  assert.equal(token.scope, "inventory:write");
+
+  const account = await app.inject({
+    method: "POST",
+    url: `${base}/v1/service-accounts`,
+    headers: { authorization },
+    payload: { displayName: "Inventory job" },
+  });
+  assert.equal(account.statusCode, 201, account.body);
+  const machine = await app.inject({
+    method: "POST",
+    url: `${base}/v1/service-accounts/${account.json().id}/clients`,
+    headers: { authorization },
+    payload: {
+      resource: resource.name,
+      clientName: "Inventory import",
+      scopes: ["inventory:read"],
+    },
+  });
+  assert.equal(machine.statusCode, 201, machine.body);
+  const goodMachineToken = await clientCredentials(harness, machine.json(), {
+    resource: indicator,
+    scope: "inventory:read",
+  });
+  assert.equal(goodMachineToken.statusCode, 200, goodMachineToken.body);
+  assert.equal(
+    claims(goodMachineToken.json().access_token).scope,
+    "inventory:read",
+  );
+  const excessMachineToken = await clientCredentials(harness, machine.json(), {
+    resource: indicator,
+    scope: "inventory:write",
+  });
+  assert.equal(excessMachineToken.statusCode, 400, excessMachineToken.body);
+
+  const selfRegistered = await app.inject({
+    method: "POST",
+    url: `${base}/reg`,
+    payload: {
+      client_name: "Inventory DCR client",
+      application_type: "web",
+      redirect_uris: [redirectUri],
+      scope: "openid inventory:read",
+    },
+  });
+  assert.equal(selfRegistered.statusCode, 201, selfRegistered.body);
+  const publicClient = selfRegistered.json().client_id as string;
+  const publicTokens = await signIn(harness, {
+    clientId: publicClient,
+    redirectUri,
+    scope: "openid inventory:read",
+    resource: indicator,
+  });
+  assert.equal(claims(publicTokens.access_token!).scope, "inventory:read");
+  const currentClients = await app.inject({
+    url: applications,
+    headers: { authorization },
+  });
+  assert.ok(
+    currentClients
+      .json()
+      .items.some(
+        (item: { clientId: string; source: string }) =>
+          item.clientId === publicClient && item.source === "self-registered",
+      ),
+    currentClients.body,
+  );
+
+  await assert.rejects(
+    signIn(harness, {
+      clientId: publicClient,
+      redirectUri,
+      scope: "openid inventory:read",
+      resource: indicator,
+      async beforeExchange() {
+        const updated = await app.inject({
+          method: "PATCH",
+          url: `${resources}/inventory`,
+          headers: { authorization },
+          payload: {
+            version: 0,
+            dynamicClientScopes: [],
+            serviceAccountScopes: ["inventory:write"],
+          },
+        });
+        assert.equal(updated.statusCode, 200, updated.body);
+        assert.equal(updated.json().version, 1);
+      },
+    }),
+    /invalid_target/u,
+  );
+  const staleMachineToken = await clientCredentials(harness, machine.json(), {
+    resource: indicator,
+    scope: "inventory:read",
+  });
+  assert.equal(staleMachineToken.statusCode, 400, staleMachineToken.body);
+
+  const renamed = await app.inject({
+    method: "PATCH",
+    url: `${applications}/${clientId}`,
+    headers: { authorization },
+    payload: { version: 0, name: "Inventory interface", secretHash: null },
+  });
+  assert.equal(renamed.statusCode, 200, renamed.body);
+  assert.equal(renamed.json().confidential, false);
+  const publicAfterUpdate = await signIn(harness, {
+    clientId,
+    redirectUri,
+    scope: "openid",
+  });
+  assert.match(publicAfterUpdate.id_token!, /^ey/u);
+
+  const restarted = await buildServer(harness.config, { logger: false });
+  t.after(() => restarted.close());
+  const clientList = await restarted.app.inject({
+    url: applications,
+    headers: { authorization },
+  });
+  assert.equal(clientList.statusCode, 200, clientList.body);
+  assert.match(clientList.body, /Inventory interface/u);
+  const auditList = await restarted.app.inject({
+    url: `${base}/v1/audit`,
+    headers: { authorization },
+  });
+  for (const type of [
+    "resource.created",
+    "resource.updated",
+    "application.created",
+    "application.updated",
+  ])
+    assert.ok(auditList.body.includes(`identity.${type}`), auditList.body);
+});

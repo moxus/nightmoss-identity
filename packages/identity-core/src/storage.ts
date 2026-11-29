@@ -79,6 +79,8 @@ export interface BrowserSessionRepository {
 }
 
 export interface OAuthArtifactRepository {
+  insert(value: OAuthArtifact): Promise<OAuthArtifact>;
+  listByModel(model: string, page: PageRequest): Promise<Page<OAuthArtifact>>;
   upsert(value: OAuthArtifact): Promise<OAuthArtifact>;
   find(model: string, id: string): Promise<OAuthArtifact | null>;
   listByAccount(

@@ -141,6 +141,7 @@ export const signIn = async (
     readonly scope: string;
     readonly resource?: string;
     readonly clientSecret?: string;
+    readonly beforeExchange?: () => Promise<void>;
   },
 ) => {
   const { app, base } = harness;
@@ -201,6 +202,7 @@ export const signIn = async (
     location = String(submitted.headers.location);
   }
   assert.ok(code, `no authorization code, stopped at ${location}`);
+  await input.beforeExchange?.();
   const exchange = await app.inject({
     method: "POST",
     url: `${base}/token`,

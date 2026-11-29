@@ -72,6 +72,7 @@ export interface IdentityResourceServer {
   /** Exact JWT audience emitted for the resource server. */
   readonly audience: string;
   readonly scopes: readonly string[];
+  readonly serviceAccountScopes?: readonly string[];
   /**
    * Scopes a self-registered client (Dynamic Client Registration or a Client
    * ID Metadata Document) may be granted on this resource. Such clients are
@@ -91,6 +92,9 @@ export interface IdentityOidcOptions {
   readonly interactionCsrfKey: string;
   readonly resources: readonly IdentityResourceServer[];
   readonly staticClients?: readonly ClientMetadata[];
+  readonly findManagedClient?: (id: string) => Promise<ClientMetadata | undefined>;
+  readonly findManagedResource?: (indicator: string) => Promise<IdentityResourceServer | undefined>;
+  readonly listManagedResources?: () => Promise<readonly IdentityResourceServer[]>;
   readonly accessTokenTtlSeconds?: number;
   readonly refreshTokenTtlSeconds?: number;
   /**

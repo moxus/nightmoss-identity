@@ -43,6 +43,7 @@ export interface ManagedConfidentialClient {
 
 export interface ServiceAccountServiceOptions {
   readonly resources: Readonly<Record<string, ServiceAccountResource>>;
+  readonly findResource?: (name: string, repositories: IdentityRepositories) => Promise<ServiceAccountResource | undefined>;
   readonly now?: () => Date;
   readonly randomId?: () => string;
   readonly randomBytes?: (size: number) => Buffer;
@@ -64,6 +65,7 @@ export const storedClientSecret = (secret: string): string =>
 export class ServiceAccountService {
   readonly #database: IdentityDatabaseAdapter;
   readonly #resources: ReadonlyMap<string, ServiceAccountResource>;
+  readonly #findResource: ServiceAccountServiceOptions["findResource"];
   readonly #now: () => Date;
   readonly #id: () => string;
   readonly #random: (size: number) => Buffer;
@@ -74,7 +76,8 @@ export class ServiceAccountService {
   ) {
     this.#database = database;
     this.#resources = new Map(Object.entries(options.resources));
-    if (this.#resources.size === 0)
+    this.#findResource = options.findResource;
+    if (this.#resources.size === 0 && this.#findResource === undefined)
       throw new TypeError("At least one service-account resource is required");
     this.#now = options.now ?? (() => new Date());
     this.#id = options.randomId ?? randomUUID;
@@ -122,14 +125,14 @@ export class ServiceAccountService {
     readonly resource: string;
     readonly scopes: readonly string[];
   }): Promise<IssuedConfidentialClient> {
-    const resource = this.#resource(input.resource, input.scopes);
     const clientName = normalizeClientName(input.clientName);
     const clientId = `svc_client_${this.#id().replaceAll("-", "_")}`;
     const clientSecret = this.#secret();
     const now = this.#instant();
-    await this.#database.transaction(async (repositories) => {
+    const resource = await this.#database.transaction(async (repositories) => {
       await requireHumanAdministrator(repositories, input.actorId);
       await requireActiveServiceAccount(repositories, input.serviceAccountId);
+      const resource = await this.#resource(input.resource, input.scopes, repositories);
       await repositories.oauthArtifacts.upsert(
         clientArtifact({
           clientId,
@@ -155,6 +158,7 @@ export class ServiceAccountService {
           this.#id,
         ),
       );
+      return resource;
     });
     return {
       clientId,
@@ -328,11 +332,12 @@ export class ServiceAccountService {
     );
   }
 
-  #resource(
+  async #resource(
     name: string,
     requestedScopes: readonly string[],
-  ): ServiceAccountResource {
-    const resource = this.#resources.get(name);
+    repositories: IdentityRepositories,
+  ): Promise<ServiceAccountResource> {
+    const resource = this.#resources.get(name) ?? await this.#findResource?.(name, repositories);
     if (resource === undefined)
       throw new IdentityServiceError(
         "invalid_input",

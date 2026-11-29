@@ -18,9 +18,9 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { artifactStore } from "./artifact-store.js";
 import {
-  ADMIN_CLI_CLIENT_ID,
   ADMIN_WEB_CLIENT_ID,
   adminCallbackUri,
+  type ClientConfig,
   MANAGEMENT_AUDIENCE,
   MANAGEMENT_SCOPES,
   managementResource,
@@ -28,14 +28,23 @@ import {
 } from "./config.js";
 import { accountDirectory, secondFactor } from "./directory.js";
 import { loadIdentityMaterial } from "./material.js";
+import { adminCli, IdentityRegistry, issuerClientMetadata } from "./registry.js";
 
 const EXPIRED_ARTIFACT_SWEEP_MS = 60 * 60 * 1_000;
 
+const adminWebClient = (issuer: string): ClientConfig => ({
+  clientId: ADMIN_WEB_CLIENT_ID,
+  name: "Nightmoss Identity Console",
+  applicationType: issuer.startsWith("https:") ? "web" : "native",
+  redirectUris: [adminCallbackUri(issuer)],
+  postLogoutRedirectUris: [],
+});
+
 export interface IdentityDirectoryServices {
   readonly database: IdentityDatabaseAdapter;
+  readonly registry: IdentityRegistry;
   readonly service: IdentityService;
   readonly lifecycle: IdentityUserLifecycleService;
-  /** Absent when the configuration defines no resource for service accounts. */
   readonly serviceAccounts?: ServiceAccountService;
   close(): Promise<void>;
 }
@@ -78,28 +87,22 @@ export const openDirectory = async (
   const database = await openDatabase(config);
   try {
     await database.initialize();
-    const machineResources = config.resources.filter(
-      (resource) => resource.serviceAccountScopes.length > 0,
-    );
-    const serviceAccounts =
-      machineResources.length === 0
-        ? undefined
-        : createServiceAccountService(database, {
-            resources: Object.fromEntries(
-              machineResources.map((resource) => [
-                resource.name,
-                {
-                  resource: resource.resource,
-                  scopes: resource.serviceAccountScopes,
-                },
-              ]),
-            ),
-          });
+    const registry = new IdentityRegistry(database, config, adminWebClient(config.issuer));
+    await registry.validateConfiguration();
+    const serviceAccounts = createServiceAccountService(database, {
+      resources: {},
+      async findResource(name, repositories) {
+        const resource = await registry.resourceByName(name, repositories);
+        if (resource === undefined || resource.serviceAccountScopes.length === 0) return undefined;
+        return { resource: resource.resource, scopes: resource.serviceAccountScopes };
+      },
+    });
     return {
       database,
+      registry,
       service: createIdentityService(database),
       lifecycle: createIdentityUserLifecycleService(database),
-      ...(serviceAccounts === undefined ? {} : { serviceAccounts }),
+      serviceAccounts,
       close: () => database.close(),
     };
   } catch (error) {
@@ -128,41 +131,17 @@ export const initializeIdentity = async (
         cookieKeys: material.secrets.cookieKeys,
         interactionCsrfKey: material.secrets.csrfKey,
         staticClients: [
-          {
-            client_id: ADMIN_CLI_CLIENT_ID,
-            client_name: "Nightmoss Identity administration",
-            application_type: "native",
-            // Native loopback redirects match on any port.
-            redirect_uris: ["http://127.0.0.1/callback"],
-            grant_types: ["authorization_code", "refresh_token"],
-            response_types: ["code"],
-            token_endpoint_auth_method: "none",
-          },
-          {
-            client_id: ADMIN_WEB_CLIENT_ID,
-            client_name: "Nightmoss Identity Console",
-            application_type: config.issuer.startsWith("https:") ? "web" : "native",
-            redirect_uris: [adminCallbackUri(config.issuer)],
-            grant_types: ["authorization_code"],
-            response_types: ["code"],
-            token_endpoint_auth_method: "none",
-          },
-          ...config.clients.map((client) => ({
-            client_id: client.clientId,
-            client_name: client.name,
-            application_type: client.applicationType,
-            redirect_uris: [...client.redirectUris],
-            post_logout_redirect_uris: [...client.postLogoutRedirectUris],
-            grant_types: ["authorization_code", "refresh_token"],
-            response_types: ["code" as const],
-            ...(client.secretHash === undefined
-              ? { token_endpoint_auth_method: "none" as const }
-              : {
-                  token_endpoint_auth_method: "client_secret_basic" as const,
-                  client_secret: client.secretHash,
-                }),
-          })),
+          { ...issuerClientMetadata(adminWebClient(config.issuer)), grant_types: ["authorization_code"] },
+          ...[adminCli, ...config.clients].map(issuerClientMetadata),
         ],
+        async findManagedClient(id) {
+          const client = await directory.registry.applicationById(id);
+          return client === undefined ? undefined : issuerClientMetadata(client);
+        },
+        findManagedResource: (indicator) => directory.registry.resourceByIndicator(indicator),
+        async listManagedResources() {
+          return (await directory.registry.listResources()).items.filter((item) => item.source === "managed");
+        },
         resources: [
           {
             resource: managementResource(config.issuer),
@@ -174,6 +153,7 @@ export const initializeIdentity = async (
             audience: resource.audience,
             scopes: resource.scopes,
             dynamicClientScopes: resource.dynamicClientScopes,
+            serviceAccountScopes: resource.serviceAccountScopes,
           })),
         ],
         allowDynamicRegistration: config.allowDynamicRegistration,

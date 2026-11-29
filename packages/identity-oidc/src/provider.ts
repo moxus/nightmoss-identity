@@ -89,6 +89,7 @@ type ProviderWithGrant = Provider & {
 interface OidcContext {
   readonly oidc?: {
     readonly client?: Client & Readonly<Record<string, unknown>>;
+    readonly params?: { readonly scope?: string };
   };
 }
 
@@ -195,12 +196,14 @@ const keyedLock = () => {
 };
 
 const MANAGED_BY_IDENTITY = "identity-management";
+const MANAGED_APPLICATION = "identity-application";
 
 /** Client metadata only the Identity administration may set. */
 const RESERVED_CLIENT_METADATA = new Set([
   "service_account_id",
   "allowed_resource",
   "managed_by",
+  "registered_scopes",
 ]);
 
 const isUrlClientId = (value: unknown): boolean =>
@@ -713,12 +716,15 @@ export const createIdentityOidcRuntime = (
     for (const scope of resource.dynamicClientScopes)
       dynamicClientScopes.add(scope);
   }
+  const findResource = async (indicator: string) =>
+    options.resources.get(indicator) ?? await inputOptions.findManagedResource?.(indicator);
   const staticClientIds = new Set(
     options.staticClients.map((client) => client.client_id),
   );
   const isSelfRegistered = (client: ClientRecord | undefined): boolean =>
     client === undefined ||
     (!staticClientIds.has(client.clientId) &&
+      client["managed_by"] !== MANAGED_APPLICATION &&
       managedServiceAccountId(client) === undefined);
   const metadataFetch = createMetadataFetch(options.fetch);
   const hashedArtifacts = withHashedTokenIds(artifacts);
@@ -743,21 +749,25 @@ export const createIdentityOidcRuntime = (
         held.set(id, () => undefined);
         held.set(id, await lockRefreshToken(id));
       }
+      if (model === "Client") {
+        const metadata = await inputOptions.findManagedClient?.(id);
+        if (metadata !== undefined)
+          return { model, id, payload: { ...metadata, managed_by: MANAGED_APPLICATION } };
+      }
       const found = await refreshSafeArtifacts.find(model, id);
-      if (
-        model !== "Client" ||
-        found === null ||
-        typeof found.payload.client_secret !== "string" ||
-        isHashedClientSecret(found.payload.client_secret)
-      )
-        return found;
-      return {
-        ...found,
-        payload: {
-          ...found.payload,
-          client_secret: hashClientSecret(found.payload.client_secret),
-        },
-      };
+      if (model !== "Client" || found === null) return found;
+      const payload = { ...found.payload };
+      if (typeof payload.client_secret === "string" && !isHashedClientSecret(payload.client_secret))
+        payload.client_secret = hashClientSecret(payload.client_secret);
+      if (typeof payload["scope"] === "string") {
+        // oidc-provider validates Client scope metadata against the static
+        // discovery set. Keep the full persisted binding for live resources.
+        payload["registered_scopes"] = payload["scope"];
+        const staticScopes = payload["scope"].split(/\s+/u).filter((scope) => scopes.has(scope));
+        if (staticScopes.length === 0) delete payload["scope"];
+        else payload["scope"] = staticScopes.join(" ");
+      }
+      return { ...found, payload };
     },
   };
 
@@ -786,6 +796,7 @@ export const createIdentityOidcRuntime = (
         "service_account_id",
         "allowed_resource",
         "managed_by",
+        "registered_scopes",
         "software_id",
         "software_version",
       ],
@@ -796,9 +807,11 @@ export const createIdentityOidcRuntime = (
         metadata: Record<string, unknown>,
       ) {
         if (value === undefined) return;
-        if (typeof value !== "string" || value.length < 3 || value.length > 2_048)
+        if (key === "registered_scopes") {
+          if (typeof value !== "string") throw new TypeError("Invalid registered client scopes");
+        } else if (typeof value !== "string" || value.length < 3 || value.length > 2_048)
           throw new TypeError(`Invalid ${key} client metadata`);
-        if (key === "managed_by" && value !== MANAGED_BY_IDENTITY)
+        if (key === "managed_by" && value !== MANAGED_BY_IDENTITY && value !== MANAGED_APPLICATION)
           throw new TypeError("Invalid managed_by client metadata");
         // A metadata document is written by the client itself. It must never
         // be able to claim an administrative binding.
@@ -927,12 +940,16 @@ export const createIdentityOidcRuntime = (
           indicator: string,
           resolvedClient?: Client,
         ) {
-          const resource = options.resources.get(indicator);
+          const resource = await findResource(indicator);
           if (resource === undefined) throw new errors.InvalidTarget();
           const client = (resolvedClient ??
             (rawContext as OidcContext).oidc?.client) as
             | ClientRecord
             | undefined;
+          const registeredScopes = client?.["registered_scopes"];
+          const clientScopes = typeof registeredScopes === "string"
+            ? new Set(registeredScopes.split(/\s+/u))
+            : undefined;
           let grantable = resource.scopes;
           if ((client?.grantTypes ?? []).includes("client_credentials")) {
             const serviceAccountId = managedServiceAccountId(client);
@@ -941,6 +958,14 @@ export const createIdentityOidcRuntime = (
               client?.["allowed_resource"] !== indicator
             )
               throw new errors.InvalidTarget();
+            grantable = (resource.serviceAccountScopes ?? resource.scopes)
+              .filter((scope) => clientScopes?.has(scope) === true);
+            const requested = (rawContext as OidcContext).oidc?.params?.scope
+              ?.split(/\s+/u).filter(Boolean) ?? [];
+            const invalidScope = requested.find((scope) => !grantable.includes(scope));
+            if (invalidScope !== undefined)
+              throw new errors.InvalidScope("requested scope is not allowed", invalidScope);
+            if (grantable.length === 0) throw new errors.InvalidTarget();
             const account = await accounts.findAccountById(serviceAccountId);
             if (account?.status !== "active")
               throw new errors.InvalidGrant(
@@ -948,7 +973,8 @@ export const createIdentityOidcRuntime = (
               );
           }
           else if (isSelfRegistered(client)) {
-            grantable = resource.dynamicClientScopes;
+            grantable = (resource.dynamicClientScopes ?? [])
+              .filter((scope) => clientScopes?.has(scope) ?? true);
             if (grantable.length === 0)
               throw new errors.InvalidTarget(
                 "this resource is not available to self-registered clients",
@@ -1305,7 +1331,7 @@ export const createIdentityOidcRuntime = (
               "offline_access",
             ]);
             for (const indicator of requestedResources) {
-              const resource = options.resources.get(indicator);
+              const resource = await findResource(indicator);
               for (const scope of (selfRegistered
                 ? resource?.dynamicClientScopes
                 : resource?.scopes) ?? [])
@@ -1766,10 +1792,14 @@ export const createIdentityOidcRuntime = (
             },
             async (request, reply) => {
               try {
+                const managedResources = await inputOptions.listManagedResources?.() ?? [];
+                const allowedScopes = new Set(dynamicClientScopes);
+                for (const resource of managedResources)
+                  for (const scope of resource.dynamicClientScopes ?? []) allowedScopes.add(scope);
                 const registered = await registerPublicClient(
                   artifacts,
                   request.body,
-                  dynamicClientScopes,
+                  allowedScopes,
                   new Date(
                     Date.now() + options.unusedDynamicClientTtlSeconds * 1_000,
                   ),

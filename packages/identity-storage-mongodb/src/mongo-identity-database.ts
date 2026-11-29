@@ -286,6 +286,10 @@ function repos(
       },
     },
     oauthArtifacts: {
+      insert: (v) =>
+        insert(context.collection("oauthArtifacts"), key(v.model, v.id), v, session),
+      listByModel: (model, page) =>
+        list<OAuthArtifact>(context.collection("oauthArtifacts"), page, session, "createdAt", { model }),
       upsert: (v) =>
         upsertArtifact(context.collection("oauthArtifacts"), v, session),
       find: (m, id) =>
@@ -369,6 +373,7 @@ function repos(
   };
 }
 async function indexes(db: Db, p: string) {
+  const artifacts = db.collection(identityCollectionName(p, "oauthArtifacts"));
   await Promise.all([
     db.collection(identityCollectionName(p, "users")).createIndexes([
       { name: "login_unique", key: { normalizedLogin: 1 }, unique: true },
@@ -399,18 +404,18 @@ async function indexes(db: Db, p: string) {
       { name: "sessions_user", key: { userId: 1 } },
       { name: "sessions_expiry", key: { expiresAt: 1 } },
     ]),
-    db.collection(identityCollectionName(p, "oauthArtifacts")).createIndexes([
+    artifacts.createIndexes([
       {
-        name: "oauth_user_code",
+        name: "oauth_user_code_present",
         key: { model: 1, userCode: 1 },
         unique: true,
-        sparse: true,
+        partialFilterExpression: { userCode: { $exists: true } },
       },
       {
-        name: "oauth_uid",
+        name: "oauth_uid_present",
         key: { model: 1, uid: 1 },
         unique: true,
-        sparse: true,
+        partialFilterExpression: { uid: { $exists: true } },
       },
       { name: "oauth_grant", key: { grantId: 1 } },
       { name: "oauth_account", key: { accountId: 1 } },
@@ -419,6 +424,15 @@ async function indexes(db: Db, p: string) {
       .collection(identityCollectionName(p, "audit"))
       .createIndex({ occurredAt: 1, _id: 1 }, { name: "audit_page" }),
   ]);
+  // A compound sparse index includes a row when either field exists. Since
+  // every artifact has a model, the old indexes also indexed missing values.
+  await Promise.all(["oauth_user_code", "oauth_uid"].map(async (name) => {
+    try {
+      await artifacts.dropIndex(name);
+    } catch (error) {
+      if (!(error instanceof MongoServerError && error.code === 27)) throw error;
+    }
+  }));
 }
 const withBootstrap = (value: IdentityAdministratorAssignment) => ({
   ...value,
@@ -503,10 +517,16 @@ async function upsertArtifact(
   const stored = current
     ? { ...v, createdAt: current.createdAt, version: current.version + 1 }
     : v;
-  await c.replaceOne({ _id: id }, doc(id, stored), {
-    ...opts(s),
-    upsert: true,
-  });
+  try {
+    await c.replaceOne({ _id: id }, doc(id, stored), {
+      ...opts(s),
+      upsert: true,
+    });
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 11000)
+      throw new IdentityAlreadyExistsError(undefined, { cause: error });
+    throw error;
+  }
   return stored;
 }
 const findArtifact = (

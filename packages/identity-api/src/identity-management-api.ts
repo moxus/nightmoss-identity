@@ -25,7 +25,15 @@ export interface RedemptionRateLimitOptions {
   readonly now?: () => number;
 }
 
+interface RegistryManagement {
+  listResources(): Promise<{ readonly items: readonly object[] }>;
+  listApplications(): Promise<{ readonly items: readonly object[] }>;
+  saveResource(actor: UserId, body: unknown, name?: string): Promise<object>;
+  saveApplication(actor: UserId, body: unknown, clientId?: string): Promise<object>;
+}
+
 export interface IdentityManagementApiOptions {
+  readonly registry?: RegistryManagement;
   readonly users: IdentityUserLifecycleService;
   readonly serviceAccounts?: ServiceAccountService;
   readonly accessTokens: AccessTokenValidator;
@@ -291,6 +299,28 @@ export async function registerIdentityManagementApi(
         }
       },
     );
+
+    const registry = options.registry;
+    if (registry !== undefined) {
+      for (const [collection, list, save] of [
+        ["resources", registry.listResources.bind(registry), registry.saveResource.bind(registry)],
+        ["applications", registry.listApplications.bind(registry), registry.saveApplication.bind(registry)],
+      ] as const) {
+        const path = `${base}/v1/${collection}`;
+        scope.get(path, async (request) => {
+          await requireAdministrator(request, options, "identity:users:read");
+          return list();
+        });
+        scope.post(path, async (request, reply) => {
+          const actor = await requireAdministrator(request, options, "identity:users:write");
+          return reply.code(201).send(await save(actor, request.body));
+        });
+        scope.patch<{ Params: { id: string } }>(`${path}/:id`, async (request) => {
+          const actor = await requireAdministrator(request, options, "identity:users:write");
+          return save(actor, request.body, request.params.id);
+        });
+      }
+    }
 
     scope.get<{
       Querystring: { limit?: string; after?: string };

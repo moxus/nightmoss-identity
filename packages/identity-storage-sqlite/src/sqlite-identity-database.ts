@@ -228,10 +228,12 @@ function repositories(execute: Exec): IdentityRepositories {
         }),
     },
     oauthArtifacts: {
+      insert: (v) => execute((db) => upsertArtifact(db, v, false)),
       upsert: (v) => execute((db) => upsertArtifact(db, v)),
+      listByModel: (m, p) => execute((db) => listArtifacts(db, m, p)),
       find: (m, id) => execute((db) => findArtifact(db, m, id)),
       listByAccount: (id, m, p) =>
-        execute((db) => listArtifactsByAccount(db, id, m, p)),
+        execute((db) => listArtifacts(db, m, p, id)),
       findByUserCode: (m, c) =>
         execute((db) => findArtifactIndex(db, "model=? AND user_code=?", m, c)),
       findByUid: (m, u) =>
@@ -523,15 +525,15 @@ function cas<T extends object>(
   if (find(db, t, id) === null) throw new IdentityNotFoundError();
   throw new IdentityConflictError();
 }
-function upsertArtifact(db: DatabaseSync, v: OAuthArtifact): OAuthArtifact {
-  const current = findArtifact(db, v.model, v.id);
+function upsertArtifact(db: DatabaseSync, v: OAuthArtifact, replace = true): OAuthArtifact {
+  const current = replace ? findArtifact(db, v.model, v.id) : null;
   const stored =
     current === null
       ? v
       : { ...v, createdAt: current.createdAt, version: current.version + 1 };
   try {
     db.prepare(
-      `INSERT INTO oauth_artifacts(model,id,json,expires_at,consumed_at,grant_id,user_code,uid,account_id,created_at,updated_at,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(model,id) DO UPDATE SET json=excluded.json,expires_at=excluded.expires_at,consumed_at=excluded.consumed_at,grant_id=excluded.grant_id,user_code=excluded.user_code,uid=excluded.uid,account_id=excluded.account_id,updated_at=excluded.updated_at,version=excluded.version`,
+      `INSERT INTO oauth_artifacts(model,id,json,expires_at,consumed_at,grant_id,user_code,uid,account_id,created_at,updated_at,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ${replace ? "ON CONFLICT(model,id) DO UPDATE SET json=excluded.json,expires_at=excluded.expires_at,consumed_at=excluded.consumed_at,grant_id=excluded.grant_id,user_code=excluded.user_code,uid=excluded.uid,account_id=excluded.account_id,updated_at=excluded.updated_at,version=excluded.version" : ""}`,
     ).run(
       stored.model,
       stored.id,
@@ -598,11 +600,11 @@ function list<T>(db: DatabaseSync, t: string, p: PageRequest): Page<T> {
   };
 }
 
-function listArtifactsByAccount(
+function listArtifacts(
   db: DatabaseSync,
-  accountId: UserId,
   model: string,
   page: PageRequest,
+  accountId?: UserId,
 ): Page<OAuthArtifact> {
   if (
     !Number.isSafeInteger(page.limit) ||
@@ -618,11 +620,11 @@ function listArtifactsByAccount(
         ) as { at: string; id: string });
   const rows = db
     .prepare(
-      "SELECT id,created_at,json FROM oauth_artifacts WHERE account_id=? AND model=? AND (? IS NULL OR created_at>? OR (created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?",
+      `SELECT id,created_at,json FROM oauth_artifacts WHERE model=? ${accountId === undefined ? "" : "AND account_id=?"} AND (? IS NULL OR created_at>? OR (created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?`,
     )
     .all(
-      accountId,
       model,
+      ...(accountId === undefined ? [] : [accountId]),
       after?.at ?? null,
       after?.at ?? null,
       after?.at ?? null,

@@ -627,10 +627,8 @@ export class IdentityUserLifecycleService {
     repositories: IdentityRepositories,
     actorId: UserId,
   ): Promise<void> {
-    const [user, assignment] = await Promise.all([
-      repositories.users.findById(actorId),
-      repositories.administratorAssignments.findByUserId(actorId),
-    ]);
+    const user = await repositories.users.findById(actorId);
+    const assignment = await repositories.administratorAssignments.findByUserId(actorId);
     if (
       user?.kind !== "human" ||
       user.status !== "active" ||

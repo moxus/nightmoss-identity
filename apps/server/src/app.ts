@@ -96,6 +96,7 @@ export const buildServer = async (
     await registerIdentityManagementApi(app, {
       basePath,
       users: identity.lifecycle,
+      registry: identity.registry,
       ...(identity.serviceAccounts === undefined
         ? {}
         : { serviceAccounts: identity.serviceAccounts }),

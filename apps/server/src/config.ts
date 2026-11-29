@@ -145,7 +145,7 @@ const absoluteUrl = (value: string, where: string): URL => {
   return url;
 };
 
-const parseResources = (value: unknown): ResourceConfig[] => {
+export const parseResources = (value: unknown): ResourceConfig[] => {
   if (value === undefined) return [];
   if (!Array.isArray(value))
     throw new ConfigurationError("resources must be a list");
@@ -206,7 +206,7 @@ const parseResources = (value: unknown): ResourceConfig[] => {
   });
 };
 
-const parseClients = (value: unknown): ClientConfig[] => {
+export const parseClients = (value: unknown): ClientConfig[] => {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new ConfigurationError("clients must be a list");
   const ids = new Set<string>();
