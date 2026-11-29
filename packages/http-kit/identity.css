@@ -6,7 +6,8 @@
   --line: #303030;
   --tint: #222;
   --surface: #151515;
-  --primary: #3468eb;
+  --primary: #e5e5e5;
+  --on-primary: #151515;
   background: #0b0b0b;
   color: var(--ink);
   font: 15px/1.45 Inter, system-ui, sans-serif;
@@ -40,10 +41,10 @@ button, .button {
   cursor: pointer;
 }
 button:hover:not(:disabled), .button:hover { background: var(--tint); }
-.primary, .identity-page button[type="submit"]:not(.secondary) { background: var(--primary); border-color: var(--ink); color: white; }
-.identity-page button[type="submit"]:not(.secondary):hover, .primary:hover:not(:disabled), .primary.button:hover { background: #2458da; }
+.primary, .identity-page button[type="submit"]:not(.secondary) { background: var(--primary); border-color: transparent; color: var(--on-primary); }
+.identity-page button[type="submit"]:not(.secondary):hover, .primary:hover:not(:disabled), .primary.button:hover { background: var(--ink); }
 button:disabled { opacity: .6; cursor: default; }
-:focus-visible { outline: 3px solid #739eff; outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 [tabindex="-1"]:focus { outline: none; }
 .masthead { display: flex; align-items: center; gap: 12px; }
 .masthead { justify-content: space-between; padding: 16px 0; border-bottom: 1px solid var(--line); }

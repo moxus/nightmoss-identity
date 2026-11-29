@@ -60,7 +60,7 @@ main:has(.back) .page-heading { display: none; }
 .details dd { margin: 0; overflow-wrap: anywhere; }
 .more { margin-top: 1rem; }
 .back { margin-bottom: .75rem; }
-.notice { padding: .85rem 1rem; border-left: .2rem solid #739eff; background: var(--tint); margin-block: 1rem; }
+.notice { padding: .85rem 1rem; border-left: .2rem solid var(--muted); background: var(--tint); margin-block: 1rem; }
 .notice p { margin-top: 0; }
 .notice.error { background: #302022; border-color: #c67373; color: #ffcccc; }
 .notice.error p { color: inherit; }
