@@ -29,6 +29,10 @@ People (need --as <administrator login>, or IDENTITY_ADMIN_LOGIN)
   user list
   user add --login <login> --name <display name>
         Prints a one-time setup credential for the new person.
+  resource access --resource <name> [--mode assigned|all-people]
+  user access --login <login>
+  user grant --login <login> --resource <name>
+  user revoke --login <login> --resource <name>
   user promote --login <login>
         Make an active person an Identity administrator.
   user recover --login <login>
@@ -230,6 +234,22 @@ const execute = async (
       );
       return;
     }
+    case "resource access":
+    case "user access": {
+      const administrator = await actor();
+      if (!await directory.lifecycle.isAdministrator(administrator)) throw new UsageError("Administrator access required");
+      if (command === "user access") print(await directory.registry.personAccess((await userByLogin(flag("login"))).id));
+      else {
+        const name = flag("resource");
+        if (flags.has("mode")) await directory.registry.setAccessMode(administrator, name, flag("mode"));
+        print(await directory.registry.resourceAccess(name));
+      }
+      return;
+    }
+    case "user grant":
+    case "user revoke":
+      print(await directory.registry.setAssignment(await actor(), flag("resource"), (await userByLogin(flag("login"))).id, command === "user grant"));
+      return;
     case "user promote": {
       await directory.lifecycle.assignAdministrator({
         actorId: await actor(),

@@ -236,3 +236,44 @@ test("management registry persists writes, protects configured records, and supp
   ])
     assert.ok(auditList.body.includes(`identity.${type}`), auditList.body);
 });
+
+test("resource access is shared by person and resource, audited and migrated once", async t => {
+  const h = await start(t);
+  await bootstrap(h);
+  const identity = h.server.identity;
+  const bearer = await administratorToken(h);
+  const id = String(claims(bearer).sub);
+  const headers = { authorization: "Bearer " + bearer };
+  const path = "/v1/resources/orders/access";
+  const check = async (url: string) => {
+    const res = await h.app.inject({ url, headers });
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json();
+  };
+  assert.deepEqual(await check(path), { mode: "assigned", userIds: [] });
+  assert.equal((await h.app.inject({ method: "PUT", url: path + "/" + id })).statusCode, 401);
+  for (const method of ["PUT", "PUT", "DELETE", "DELETE"] as const) {
+    const res = await h.app.inject({ method, url: path + "/" + id, headers });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual((await check("/v1/users/" + id + "/resource-access")).items,
+      [{ name: "orders", mode: "assigned", assigned: method === "PUT" }]);
+  }
+  const events = (await check("/v1/audit")).items as { type: string }[];
+  assert.equal(events.filter(e => e.type === "identity.resource.access.granted").length, 1);
+  assert.equal(events.filter(e => e.type === "identity.resource.access.revoked").length, 1);
+  assert.equal((await h.app.inject({ method: "PUT", url: "/v1/resources/identity-management/access", headers, payload: { mode: "all-people" } })).statusCode, 409);
+  const machine = await h.app.inject({ method: "POST", url: "/v1/service-accounts", headers, payload: { displayName: "Import" } });
+  assert.equal((await h.app.inject({ method: "PUT", url: path + "/" + machine.json().id, headers })).statusCode, 404);
+
+  // Recreate the pre-feature storage layout: resource definitions, no access policy or migration marker.
+  const newResource = { name: "archive", resource: "https://archive.example.test", scopes: ["archive:read"] };
+  assert.equal((await h.app.inject({ method: "POST", url: "/v1/resources", headers, payload: newResource })).statusCode, 201);
+  await identity.database.transaction(async repos => { await repos.oauthArtifacts.destroy("ResourceAccessMigration", "v1"); });
+  await identity.registry.validateConfiguration();
+  assert.equal((await check(path)).mode, "all-people");
+  assert.equal((await check("/v1/resources/archive/access")).mode, "all-people");
+  const update = await h.app.inject({ method: "PUT", url: path, headers, payload: { mode: "assigned" } });
+  assert.equal(update.statusCode, 200, update.body);
+  await identity.registry.validateConfiguration();
+  assert.equal((await check(path)).mode, "assigned");
+});

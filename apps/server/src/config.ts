@@ -151,6 +151,7 @@ export const parseResources = (value: unknown): ResourceConfig[] => {
     throw new ConfigurationError("resources must be a list");
   const names = new Set<string>();
   const indicators = new Set<string>();
+  const audiences = new Set<string>();
   return value.map((raw, index) => {
     const where = `resources[${index}]`;
     const source = object(raw, where);
@@ -191,10 +192,11 @@ export const parseResources = (value: unknown): ResourceConfig[] => {
           );
       return selected;
     };
-    if (names.has(name) || indicators.has(resource))
-      throw new ConfigurationError(`${where} repeats a name or resource`);
+    if (names.has(name) || indicators.has(resource) || audiences.has(audience))
+      throw new ConfigurationError(`${where} repeats a name, resource, or audience`);
     names.add(name);
     indicators.add(resource);
+    audiences.add(audience);
     return {
       name,
       resource,

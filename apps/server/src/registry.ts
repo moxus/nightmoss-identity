@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   IdentityAlreadyExistsError,
@@ -25,6 +27,10 @@ import {
 } from "./config.js";
 
 const RESOURCE = "ManagedResource";
+type AccessMode = "all-people" | "assigned";
+const POLICY = "HumanResourcePolicy";
+const MEMBERS = (name: string) => "HumanResourceMembers:" + name;
+const MIGRATION = "ResourceAccessMigration";
 const APPLICATION = "ManagedApplication";
 const RESOURCE_AUDIENCE = "ManagedResourceAudience";
 const RESOURCE_INDICATOR = "ManagedResourceIndicator";
@@ -262,6 +268,20 @@ export class IdentityRegistry {
           `Configured client "${client.clientId}" collides with an existing application`,
         );
     }
+    await this.#database.transaction(async repositories => {
+      const store = repositories.oauthArtifacts;
+      if (await store.find(MIGRATION, "v1")) return;
+      const existing = await list(repositories, RESOURCE);
+      const users = await repositories.users.list({ limit: 1 });
+      const now = new Date().toISOString();
+      // Snapshot the configured resources of an existing installation once.
+      if (users.items.length || existing.length || existsSync(join(this.#config.keysDirectory, "signing-key-ring.json"))) {
+        for (const name of [...this.#config.resources.map(item => item.name), ...existing.map(item => item.id)]) {
+          await store.insert(artifact(POLICY, name, { mode: "all-people" }, now));
+        }
+      }
+      await store.insert(artifact(MIGRATION, "v1", {}, now));
+    });
   }
 
   public async listResources() {
@@ -354,6 +374,78 @@ export class IdentityRegistry {
     if (configured !== undefined) return configured;
     const record = await repositories.oauthArtifacts.find(RESOURCE, name);
     return record === null ? undefined : recordPayload<ResourceConfig>(record);
+  }
+
+  async #mode(name: string, repositories = this.#database.reads): Promise<AccessMode> {
+    const policy = await repositories.oauthArtifacts.find(POLICY, name);
+    return policy?.payload.mode === "all-people" ? "all-people" : "assigned";
+  }
+
+  async #requireResource(name: string, repositories = this.#database.reads) {
+    if (name === this.#builtinResource.name) throw readOnly();
+    if (!await this.resourceByName(name, repositories)) throw missing();
+  }
+
+  async #requirePerson(userId: UserId, repositories = this.#database.reads) {
+    if ((await repositories.users.findById(userId))?.kind !== "human")
+      throw new IdentityServiceError("not_found", "Person was not found");
+  }
+
+  public async canAccessResource(userId: string, indicator: string): Promise<boolean> {
+    if (indicator === this.#builtinResource.resource) return true; // Management API checks the live administrator role.
+    const resource = this.#config.resources.find(item => item.resource === indicator) ?? await this.resourceByIndicator(indicator);
+    if (!resource) return false;
+    return await this.#mode(resource.name) === "all-people" ||
+      await this.#database.reads.oauthArtifacts.find(MEMBERS(resource.name), userId) !== null;
+  }
+
+  public async resourceAccess(name: string) {
+    await this.#requireResource(name);
+    const members = await list(this.#database.reads, MEMBERS(name));
+    return { mode: await this.#mode(name), userIds: members.map(record => record.id) };
+  }
+
+  public async personAccess(userId: UserId) {
+    await this.#requirePerson(userId);
+    const { items } = await this.listResources();
+    const resources = items.filter(item => item.source !== "builtin");
+    return { items: await Promise.all(resources.map(async ({ name }) => ({
+      name, mode: await this.#mode(name),
+      assigned: await this.#database.reads.oauthArtifacts.find(MEMBERS(name), userId) !== null,
+    }))) };
+  }
+
+  public async setAccessMode(actor: UserId, name: string, mode: unknown) {
+    if (mode !== "assigned" && mode !== "all-people") throw invalid("Choose assigned or all-people");
+    await this.#write(actor, async (repositories, now) => {
+      await this.#requireResource(name, repositories);
+      if (await this.#mode(name, repositories) === mode) return;
+      await repositories.oauthArtifacts.upsert(artifact(POLICY, name, { mode }, now));
+      await repositories.audit.append({
+        id: identityId<"audit-event">(randomUUID()), actorId: actor, subjectId: name,
+        type: "identity.resource.access.policy", occurredAt: now, data: { mode },
+      });
+    });
+    return { mode };
+  }
+
+  public async setAssignment(actor: UserId, name: string, userId: UserId, assigned: boolean) {
+    await this.#write(actor, async (repositories, now) => {
+      await this.#requireResource(name, repositories);
+      await this.#requirePerson(userId, repositories);
+      const store = repositories.oauthArtifacts;
+      const model = MEMBERS(name);
+      if (assigned) {
+        if (await store.find(model, userId)) return;
+        await store.insert(artifact(model, userId, {}, now));
+      } else if (!await store.destroy(model, userId)) return;
+      await repositories.audit.append({
+        id: identityId<"audit-event">(randomUUID()), actorId: actor, subjectId: userId,
+        type: assigned ? "identity.resource.access.granted" : "identity.resource.access.revoked",
+        occurredAt: now, data: { resource: name },
+      });
+    });
+    return { assigned };
   }
 
   public async applicationById(id: string): Promise<ClientConfig | undefined> {

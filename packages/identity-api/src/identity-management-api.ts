@@ -27,6 +27,10 @@ export interface RedemptionRateLimitOptions {
 }
 
 interface RegistryManagement {
+  resourceAccess(name: string): Promise<object>;
+  personAccess(userId: UserId): Promise<object>;
+  setAccessMode(actor: UserId, name: string, mode: unknown): Promise<object>;
+  setAssignment(actor: UserId, name: string, userId: UserId, assigned: boolean): Promise<object>;
   listResources(): Promise<{ readonly items: readonly object[] }>;
   listApplications(): Promise<{ readonly items: readonly object[] }>;
   saveResource(actor: UserId, body: unknown, name?: string): Promise<object>;
@@ -285,6 +289,28 @@ export async function registerIdentityManagementApi(
 
     const registry = options.registry;
     if (registry !== undefined) {
+      const accessPath = `${base}/v1/resources/:name/access`;
+      scope.get<{ Params: { name: string } }>(accessPath, async request => {
+        await requireAdministrator(request, options, "identity:users:read");
+        return registry.resourceAccess(request.params.name);
+      });
+      scope.get<{ Params: { id: string } }>(`${base}/v1/users/:id/resource-access`, async request => {
+        await requireAdministrator(request, options, "identity:users:read");
+        return registry.personAccess(identityId<"user">(request.params.id));
+      });
+      scope.put<{ Params: { name: string }; Body: { mode: string } }>(accessPath, {
+        schema: { body: { type: "object", properties: { mode: { enum: ["assigned", "all-people"] } }, required: ["mode"], additionalProperties: false } },
+      }, async request => {
+        const actor = await requireAdministrator(request, options, "identity:users:write");
+        return registry.setAccessMode(actor, request.params.name, request.body.mode);
+      });
+      scope.route<{ Params: { name: string; id: string } }>({
+        method: ["PUT", "DELETE"], url: `${accessPath}/:id`,
+        async handler(request) {
+          const actor = await requireAdministrator(request, options, "identity:users:write");
+          return registry.setAssignment(actor, request.params.name, identityId<"user">(request.params.id), request.method === "PUT");
+        },
+      });
       for (const [collection, list, save] of [
         ["resources", registry.listResources.bind(registry), registry.saveResource.bind(registry)],
         ["applications", registry.listApplications.bind(registry), registry.saveApplication.bind(registry)],
