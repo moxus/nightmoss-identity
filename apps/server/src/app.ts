@@ -9,6 +9,7 @@ import {
   type IdentityServerConfig,
 } from "./config.js";
 import { createLiveAccountAccessTokenValidator } from "./directory.js";
+import { registerAdminAssets } from "./admin-assets.js";
 import { initializeIdentity, type Identity } from "./identity.js";
 
 const bootstrapTokenMatches = (candidate: string, expectedHash: string) => {
@@ -69,6 +70,7 @@ export const buildServer = async (
   );
   try {
     await identity.oidc.registerHttp(app);
+    registerAdminAssets(app, basePath);
 
     await registerIdentityManagementApi(app, {
       basePath,
