@@ -72,6 +72,7 @@ const browser = ({ app, base, config }: Harness) => {
         form.set("login", credentials.login);
         form.set("password", credentials.password);
       }
+      if (action.endsWith("/second-factor/choice")) form.set("choice", "continue");
       if (action.endsWith("/second-factor/enroll")) {
         assert.match(response.body, /This deployment requires a second sign-in step/u);
         const uri = /href="(otpauth:[^"]+)"/u.exec(response.body)?.[1];

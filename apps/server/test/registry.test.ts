@@ -81,6 +81,10 @@ test("management registry persists writes, protects configured records, and supp
   });
   assert.equal(duplicate.statusCode, 409, duplicate.body);
 
+  const adminId = String(claims(authorization.slice(7)).sub);
+  const membership = resources + "/inventory/access/" + adminId;
+  const grant = await app.inject({ method: "PUT", url: membership, headers: { authorization } });
+  assert.equal(grant.statusCode, 200, grant.body);
   const clientId = "inventory-browser";
   const redirectUri = "https://inventory.example.test/callback";
   const registered = await app.inject({

@@ -138,6 +138,7 @@ export const initializeIdentity = async (
           const client = await directory.registry.applicationById(id);
           return client === undefined ? undefined : issuerClientMetadata(client);
         },
+        canAccessResource: (id, indicator) => directory.registry.canAccessResource(id, indicator),
         findManagedResource: (indicator) => directory.registry.resourceByIndicator(indicator),
         async listManagedResources() {
           return (await directory.registry.listResources()).items.filter((item) => item.source === "managed");

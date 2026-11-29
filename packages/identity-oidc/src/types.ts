@@ -96,6 +96,8 @@ export interface IdentityOidcOptions {
   readonly resources: readonly IdentityResourceServer[];
   readonly staticClients?: readonly ClientMetadata[];
   readonly findManagedClient?: (id: string) => Promise<ClientMetadata | undefined>;
+  /** Live human entitlement for this resource indicator. Machine credentials use their own binding. */
+  readonly canAccessResource?: (accountId: string, indicator: string) => Promise<boolean>;
   readonly findManagedResource?: (indicator: string) => Promise<IdentityResourceServer | undefined>;
   readonly listManagedResources?: () => Promise<readonly IdentityResourceServer[]>;
   readonly accessTokenTtlSeconds?: number;

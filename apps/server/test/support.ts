@@ -188,7 +188,7 @@ export const signIn = async (
     }
     assert.equal(response.statusCode, 200, response.body);
     const isLogin = /name="password"/u.test(response.body);
-    const submitted = await app.inject({
+    let submitted = await app.inject({
       method: "POST",
       url: `${path}/${isLogin ? "login" : "confirm"}`,
       headers: { cookie: cookie(), ...form({}).headers },
@@ -198,6 +198,16 @@ export const signIn = async (
       }).toString(),
     });
     take(submitted.headers["set-cookie"]);
+    if (isLogin && submitted.statusCode === 200 && submitted.body.includes('value="continue"')) {
+      const ticket = /name="ticket" value="([^"]+)"/u.exec(submitted.body)?.[1];
+      assert.ok(ticket);
+      submitted = await app.inject({
+        method: "POST", url: path + "/second-factor/choice",
+        headers: { cookie: cookie(), ...form({}).headers },
+        payload: new URLSearchParams({ csrf: csrf(submitted.body), ticket, choice: "continue" }).toString(),
+      });
+      take(submitted.headers["set-cookie"]);
+    }
     assert.equal(submitted.statusCode, 303, submitted.body);
     location = String(submitted.headers.location);
   }
@@ -254,3 +264,11 @@ export const clientCredentials = (
       ...values,
     }).toString(),
   });
+
+export async function assignTestResource(h: Harness, name: string) {
+  const token = await administratorToken(h);
+  const id = String(claims(token).sub);
+  const res = await h.app.inject({ method: "PUT", url: h.base + "/v1/resources/" + name + "/access/" + id,
+    headers: { authorization: "Bearer " + token } });
+  assert.equal(res.statusCode, 200, res.body);
+}

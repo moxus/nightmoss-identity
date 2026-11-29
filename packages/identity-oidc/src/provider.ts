@@ -9,6 +9,7 @@ import Provider, {
   type Grant,
   type InteractionResults,
   errors,
+  interactionPolicy,
 } from "oidc-provider";
 import { createOidcAdapterFactory } from "./adapter.js";
 import {
@@ -771,6 +772,36 @@ export const createIdentityOidcRuntime = (
     },
   };
 
+  const permitsResources = async (id: string, indicators: readonly string[]) => {
+    if (inputOptions.canAccessResource) {
+      for (const indicator of indicators)
+        if (!await inputOptions.canAccessResource(id, indicator)) return false;
+    }
+    return true;
+  };
+  const policy = interactionPolicy.base();
+  policy.get("consent")!.checks.add(new interactionPolicy.Check(
+    "human_resource_access", "Resource access is required", async ctx => {
+      const id = ctx.oidc.session?.accountId;
+      if (id && !await permitsResources(id, Object.keys(ctx.oidc.resourceServers ?? {})))
+        throw new errors.AccessDenied("Account does not have access to the requested resource");
+      return false;
+    },
+  ));
+  async function consentPermitted(details: InteractionDetails) {
+    const indicators = new Set([
+      ...[details.params.resource ?? []].flat(),
+      ...Object.keys(details.prompt.details.missingResourceScopes ?? {}),
+    ]);
+    return !!details.session?.accountId && permitsResources(details.session.accountId, [...indicators]);
+  }
+  async function denyResource(request: FastifyRequest, reply: FastifyReply) {
+    reply.hijack();
+    await provider.interactionFinished(request.raw, reply.raw, {
+      error: "access_denied", error_description: "Account does not have access to the requested resource",
+    }, { mergeWithLastSubmission: false });
+  }
+
   const configuration = {
     adapter: createOidcAdapterFactory(providerArtifacts),
     clients: options.staticClients,
@@ -856,6 +887,7 @@ export const createIdentityOidcRuntime = (
       },
     },
     interactions: {
+      policy,
       url: (_ctx: unknown, interaction: { readonly uid: string }) =>
         `${options.issuerPath}/interaction/${encodeURIComponent(interaction.uid)}`,
     },
@@ -1004,7 +1036,14 @@ export const createIdentityOidcRuntime = (
       token: `${options.issuerPath}/token`,
       userinfo: `${options.issuerPath}/me`,
     },
-    findAccount: async (_ctx: unknown, id: string) => {
+    findAccount: async (_ctx: unknown, id: string, token?: object) => {
+      // The provider supplies the validated authorization code or refresh token here,
+      // even when the token request omits its resource parameter.
+      if (token && "resource" in token) {
+        const resource = token.resource;
+        const indicators = typeof resource === "string" ? [resource] : Array.isArray(resource) ? resource : [];
+        if (!await permitsResources(id, indicators)) throw new errors.InvalidGrant("Resource access was removed");
+      }
       const account = await accounts.findAccountById(id);
       if (account === null || account.status !== "active") return undefined;
       return {
@@ -1312,6 +1351,7 @@ export const createIdentityOidcRuntime = (
             );
           }
           if (details.prompt.name === "consent") {
+            if (!await consentPermitted(details)) return denyResource(request, reply);
             const requestedScopes = new Set(
               (details.params.scope ?? "").split(/\s+/u).filter(Boolean),
             );
@@ -1743,6 +1783,7 @@ export const createIdentityOidcRuntime = (
             ) {
               return reply.code(400).send("Consent is not expected");
             }
+            if (!await consentPermitted(details)) return denyResource(request, reply);
             const extended = provider as ProviderWithGrant;
             let grant =
               details.grantId === undefined

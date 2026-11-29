@@ -10,6 +10,7 @@ import {
   BOOTSTRAP_TOKEN,
   WEB_SECRET,
   administratorToken,
+  assignTestResource,
   bootstrap,
   claims,
   clientCredentials,
@@ -195,6 +196,7 @@ test("a confidential web application signs people in with OpenID Connect", async
 test("a public client gets a user token for a configured resource", async (t) => {
   const harness = await start(t);
   await bootstrap(harness);
+  await assignTestResource(harness, "orders");
   const tokens = await signIn(harness, {
     clientId: "orders-spa",
     redirectUri: "https://orders.example.test/callback",
@@ -249,6 +251,7 @@ test("self-registration is off unless enabled, and then limited to dynamicClient
   });
   assert.equal(registered.statusCode, 201, registered.body);
   const clientId = (registered.json() as { client_id: string }).client_id;
+  await assignTestResource(open, "orders");
   const tokens = await signIn(open, {
     clientId,
     redirectUri: "http://127.0.0.1:41000/callback",
@@ -296,4 +299,37 @@ test("bootstrap needs the token and works exactly once", async (t) => {
     payload: { ...ADMIN, login: "second@example.test" },
   });
   assert.equal(again.statusCode, 409, again.body);
+});
+
+test("human resource grants gate authorization, code exchange and refresh", async t => {
+  const h = await start(t);
+  await bootstrap(h);
+  const authorization = "Bearer " + await administratorToken(h);
+  const id = String(claims(authorization.slice(7)).sub);
+  const path = h.base + "/v1/resources/orders/access";
+  const assignment = (method: "PUT" | "DELETE") =>
+    h.app.inject({ method, url: path + "/" + id, headers: { authorization } });
+  const client = { clientId: "orders-spa", redirectUri: "https://orders.example.test/callback",
+    scope: "openid orders:read", resource: ORDERS };
+  await assert.rejects(signIn(h, client), /access_denied/u);
+  assert.equal((await assignment("PUT")).statusCode, 200);
+  const tokens = await signIn(h, client);
+  assert.ok(tokens.refresh_token);
+  assert.equal((await assignment("DELETE")).statusCode, 200);
+  for (const includeResource of [true, false]) {
+    const response: Awaited<ReturnType<typeof h.app.inject>> = await h.app.inject({
+      method: "POST", url: h.base + "/token", headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({ grant_type: "refresh_token", client_id: client.clientId,
+        refresh_token: tokens.refresh_token, ...(includeResource ? { resource: ORDERS } : {}) }).toString(),
+    });
+    assert.equal(response.statusCode, 400, response.body);
+    assert.equal(response.json().error, "invalid_grant");
+  }
+  assert.equal((await (await ordersValidator(h)).validate(String(tokens.access_token))).subject, id);
+  assert.equal((await assignment("PUT")).statusCode, 200);
+  await assert.rejects(signIn(h, { ...client, beforeExchange: async () => {
+    assert.equal((await assignment("DELETE")).statusCode, 200);
+  } }), /invalid_grant/u);
+  assert.equal((await h.app.inject({ method: "PUT", url: path, headers: { authorization }, payload: { mode: "all-people" } })).statusCode, 200);
+  assert.ok((await signIn(h, client)).access_token);
 });
