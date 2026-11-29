@@ -28,8 +28,8 @@
   provider, so revocation reaches them when the access token expires (default
   10 minutes). The provider's own Management API checks the account on every
   request.
-- **No roles or groups.** The provider authenticates and limits scopes per
-  client; deciding what a given person may do is the API's job.
+- **Resource access.** Identity checks a person’s resource assignment at authorization,
+  code exchange and refresh. Each API enforces its own roles and object permissions.
 - **Every account can use every configured client.** There is no per-client
   user assignment.
 - **`email_verified` is always false.** Addresses are not verified.

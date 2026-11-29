@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import ResourceAccess from "./ResourceAccess.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import { errorMessage, segment, sourceLabel, type AdminRequest, type Page, type Resource } from "./api";
 
@@ -204,6 +205,7 @@
       <dt>Audience</dt><dd><code>{selected.audience}</code></dd>
       <dt>Source</dt><dd>{sourceLabel[selected.source]}</dd>
     </dl>
+    {#if selected.source !== "builtin"}{#key selected.name}<ResourceAccess {api} target={{ resource: selected.name }} />{/key}{/if}
     <h3>Scope permissions</h3>
     <div class="table-scroll">
       <table>
@@ -231,11 +233,7 @@
         <li>
           <div class="record-content"><strong>{item.name}</strong><small><code>{item.resource}</code></small></div>
           <span class="badge">{sourceLabel[item.source]}</span>
-          {#if item.source === "managed"}
-            <button onclick={() => { open(item); edit(); }} aria-label={'Edit registration for ' + item.name}>Edit registration</button>
-          {:else}
-            <button onclick={() => open(item)} aria-label={'View registration for ' + item.name}>View registration</button>
-          {/if}
+          <button onclick={() => open(item)} aria-label={'View registration for ' + item.name}>View registration</button>
         </li>
       {/each}
     </ul>

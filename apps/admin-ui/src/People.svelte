@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { allPages, errorMessage, formatDate, segment, statusLabel, type AdminRequest, type IssuedCredential, type User } from "./api";
+  import ResourceAccess from "./ResourceAccess.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
 
@@ -150,6 +151,7 @@
       <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
       <dt>Status</dt><dd><span class="badge" class:disabled={selected.status === "disabled"}>{statusLabel[selected.status]}</span></dd>
     </dl>
+    {#key selected.id}<ResourceAccess {api} target={{ person: selected.id }} />{/key}
     {#if transition}
       <div class="notice">
         <p>{transition === "disable" ? "This person will lose the ability to sign in." : transition === "recovery" ? "This issues a new one-time password recovery credential." : "This person will be able to sign in again."}</p>
