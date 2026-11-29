@@ -1,0 +1,22 @@
+{
+  "name": "nightmoss-identity",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.15.1",
+  "engines": {
+    "node": ">=24.7 <25"
+  },
+  "scripts": {
+    "build": "pnpm --recursive --if-present run build",
+    "check": "pnpm --recursive --if-present run check",
+    "test": "pnpm run build && pnpm --recursive --if-present run test",
+    "clean": "pnpm --recursive --if-present run clean",
+    "start": "node --env-file-if-exists=.env apps/server/dist/main.js",
+    "idctl": "node apps/server/dist/admin.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.0"
+  }
+}

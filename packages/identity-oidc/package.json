@@ -1,0 +1,30 @@
+{
+  "name": "@nightmoss-identity/identity-oidc",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "pnpm run build:test && node --test dist-test/test/*.test.js",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('dist-test', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@fastify/formbody": "^8.0.2",
+    "@fastify/rate-limit": "^11.1.0",
+    "fastify": "^5.6.2",
+    "oidc-provider": "~9.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/oidc-provider": "9.5.0",
+    "typescript": "^6.0.0"
+  }
+}

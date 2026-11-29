@@ -1,0 +1,1816 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import formbody from "@fastify/formbody";
+import rateLimit from "@fastify/rate-limit";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import Provider, {
+  type Client,
+  type Configuration,
+  type Grant,
+  type InteractionResults,
+  errors,
+} from "oidc-provider";
+import { createOidcAdapterFactory } from "./adapter.js";
+import {
+  consentPage,
+  errorPage,
+  loginPage,
+  logoutPage,
+  recoveryCodesPage,
+  secondFactorEnrollmentPage,
+  secondFactorPage,
+  signedOutPage,
+  throttledPage,
+} from "./html.js";
+import {
+  DEFAULT_NATIVE_REDIRECT_SCHEMES,
+  DynamicRegistrationError,
+  registerPublicClient,
+} from "./registration.js";
+import {
+  hashBasicAuthorization,
+  hashClientSecret,
+  isHashedClientSecret,
+  withHashedTokenIds,
+} from "./secrets.js";
+import type {
+  IdentityAccountDirectory,
+  IdentityOidcAuditEvent,
+  IdentityOidcOptions,
+  IdentityOidcRuntime,
+  OidcArtifactStore,
+} from "./types.js";
+
+/** The subset of oidc-provider's Koa context used by the logout pages. */
+interface LogoutContext {
+  type: string;
+  body: string;
+  set(name: string, value: string): void;
+  readonly oidc: {
+    readonly entities: {
+      readonly IdTokenHint?: { readonly payload: Record<string, unknown> };
+    };
+    readonly session: { readonly accountId?: string };
+    readonly params: Record<string, unknown>;
+    readonly client?: { readonly clientName?: unknown };
+  };
+}
+
+interface InteractionDetails {
+  readonly uid: string;
+  readonly prompt: {
+    readonly name: string;
+    readonly details: {
+      readonly missingOIDCScope?: readonly string[];
+      readonly missingOIDCClaims?: readonly string[];
+      readonly missingResourceScopes?: Readonly<
+        Record<string, readonly string[]>
+      >;
+    };
+  };
+  readonly params: {
+    readonly client_id: string;
+    readonly redirect_uri?: string;
+    readonly scope?: string;
+    readonly resource?: string | readonly string[];
+  };
+  readonly session?: { readonly accountId?: string };
+  readonly grantId?: string;
+}
+
+type ProviderWithGrant = Provider & {
+  readonly Grant: {
+    find(id: string): Promise<Grant | undefined>;
+    new (input: { accountId: string; clientId: string }): Grant;
+  };
+};
+
+interface OidcContext {
+  readonly oidc?: {
+    readonly client?: Client & Readonly<Record<string, unknown>>;
+  };
+}
+
+interface OidcGrantContext extends OidcContext {
+  readonly method?: string;
+  readonly oidc?: OidcContext["oidc"] & {
+    readonly route?: string;
+  };
+}
+
+const REFRESH_TOKEN_MODEL = "RefreshToken";
+
+/**
+ * oidc-provider deliberately revokes an entire grant when a consumed refresh
+ * token is replayed. That is secure, but a lost rotation response can strand a
+ * well-behaved MCP client. Permit exactly one retry of the immediate
+ * predecessor during a short window. Every other replay - a second retry, or
+ * any use after the window - reaches the provider as a consumed token, so the
+ * provider revokes the whole grant: a stolen refresh token that is used after
+ * the legitimate client rotated it ends the chain for both parties.
+ *
+ * Token endpoint requests are serialized per refresh token below, so the
+ * find/consume pair is deterministic for this single-process deployment
+ * baseline. The bounded maps contain only the provider adapter identifier.
+ */
+const withRefreshTokenRetrySafety = (
+  store: OidcArtifactStore,
+  graceSeconds: number,
+  now: () => number = Date.now,
+): OidcArtifactStore => {
+  if (graceSeconds === 0) return store;
+  const retrying = new Set<string>();
+  const usedUntil = new Map<string, number>();
+
+  const prune = (instant: number): void => {
+    for (const [id, deadline] of usedUntil) {
+      if (deadline <= instant) usedUntil.delete(id);
+    }
+  };
+
+  return {
+    upsert: (value) => store.upsert(value),
+    async find(model, id) {
+      const found = await store.find(model, id);
+      if (model !== REFRESH_TOKEN_MODEL || found === null) return found;
+      const consumed = found.payload.consumed;
+      if (typeof consumed !== "number") return found;
+
+      const instant = now();
+      prune(instant);
+      const deadline = consumed * 1_000 + graceSeconds * 1_000;
+      if (deadline <= instant || usedUntil.has(id)) return found;
+
+      usedUntil.set(id, deadline);
+      retrying.add(id);
+      const payload = { ...found.payload };
+      delete payload.consumed;
+      return { ...found, payload };
+    },
+    findByUserCode: (model, userCode) =>
+      store.findByUserCode(model, userCode),
+    findByUid: (model, uid) => store.findByUid(model, uid),
+    async consume(model, id, consumedAt) {
+      if (model === REFRESH_TOKEN_MODEL && retrying.delete(id)) return;
+      await store.consume(model, id, consumedAt);
+    },
+    async destroy(model, id) {
+      retrying.delete(id);
+      usedUntil.delete(id);
+      await store.destroy(model, id);
+    },
+    revokeByGrantId: (model, grantId) =>
+      store.revokeByGrantId(model, grantId),
+    ...(store.deleteExpired === undefined
+      ? {}
+      : { deleteExpired: (before: Date) => store.deleteExpired!(before) }),
+  };
+};
+
+/**
+ * A lock per key: holders of the same key run one after another, holders of
+ * different keys run concurrently. A key disappears once nothing waits on it.
+ */
+const keyedLock = () => {
+  const tails = new Map<string, Promise<void>>();
+  return async (key: string): Promise<() => void> => {
+    const previous = tails.get(key) ?? Promise.resolve();
+    let open: (() => void) | undefined;
+    const tail = previous.then(
+      () =>
+        new Promise<void>((resolve) => {
+          open = resolve;
+        }),
+    );
+    tails.set(key, tail);
+    await previous;
+    // The executor above runs in a microtask queued before this continuation.
+    await Promise.resolve();
+    return () => {
+      open?.();
+      if (tails.get(key) === tail) tails.delete(key);
+    };
+  };
+};
+
+const MANAGED_BY_IDENTITY = "identity-management";
+
+/** Client metadata only the Identity administration may set. */
+const RESERVED_CLIENT_METADATA = new Set([
+  "service_account_id",
+  "allowed_resource",
+  "managed_by",
+]);
+
+const isUrlClientId = (value: unknown): boolean =>
+  typeof value === "string" && /^https?:\/\//iu.test(value);
+
+type ClientRecord = Client & Readonly<Record<string, unknown>>;
+
+/**
+ * A confidential machine client created through Identity administration. Only
+ * these act as their service account; nothing a client says about itself in a
+ * metadata document or registration request can produce this shape.
+ */
+const managedServiceAccountId = (
+  client: ClientRecord | undefined,
+): string | undefined => {
+  if (client === undefined) return undefined;
+  const grantTypes = client.grantTypes ?? [];
+  const serviceAccountId = client["service_account_id"];
+  return client["managed_by"] === MANAGED_BY_IDENTITY &&
+    !isUrlClientId(client.clientId) &&
+    grantTypes.length === 1 &&
+    grantTypes[0] === "client_credentials" &&
+    typeof serviceAccountId === "string"
+    ? serviceAccountId
+    : undefined;
+};
+
+const normalizeOptions = (options: IdentityOidcOptions) => {
+  const issuer = new URL(options.issuer);
+  if (
+    issuer.username !== "" ||
+    issuer.password !== "" ||
+    issuer.hash !== "" ||
+    issuer.search !== ""
+  ) {
+    throw new TypeError(
+      "Identity issuer must not contain credentials, query parameters, or a fragment",
+    );
+  }
+  if (
+    issuer.protocol !== "https:" &&
+    issuer.hostname !== "localhost" &&
+    issuer.hostname !== "127.0.0.1" &&
+    issuer.hostname !== "[::1]"
+  ) {
+    throw new TypeError(
+      "Identity issuer must use HTTPS outside loopback development",
+    );
+  }
+  if (
+    options.cookieKeys.length < 2 ||
+    options.cookieKeys.some((key) => key.length < 32)
+  ) {
+    throw new TypeError(
+      "Identity cookieKeys must contain at least two values of 32 or more characters",
+    );
+  }
+  if (options.interactionCsrfKey.length < 32) {
+    throw new TypeError(
+      "Identity interactionCsrfKey must contain at least 32 characters",
+    );
+  }
+  const resources = new Map(
+    options.resources.map((resource) => [
+      resource.resource,
+      { ...resource, dynamicClientScopes: resource.dynamicClientScopes ?? [] },
+    ]),
+  );
+  if (resources.size !== options.resources.length || resources.size === 0) {
+    throw new TypeError(
+      "Identity resources must contain unique resource identifiers",
+    );
+  }
+  for (const resource of resources.values()) {
+    const parsed = new URL(resource.resource);
+    if (
+      parsed.hash !== "" ||
+      resource.audience.length === 0 ||
+      resource.scopes.length === 0
+    ) {
+      throw new TypeError("Identity resource server configuration is invalid");
+    }
+    if (
+      resource.dynamicClientScopes.some(
+        (scope) => !resource.scopes.includes(scope),
+      )
+    ) {
+      throw new TypeError(
+        "Identity dynamicClientScopes must be a subset of the resource scopes",
+      );
+    }
+  }
+  const unusedDynamicClientTtlSeconds =
+    options.unusedDynamicClientTtlSeconds ?? 24 * 60 * 60;
+  if (
+    !Number.isSafeInteger(unusedDynamicClientTtlSeconds) ||
+    unusedDynamicClientTtlSeconds < 60
+  ) {
+    throw new TypeError(
+      "Identity unusedDynamicClientTtlSeconds must be an integer of at least 60",
+    );
+  }
+  const loginFailureLimit = options.loginFailureLimit ?? 10;
+  if (!Number.isSafeInteger(loginFailureLimit) || loginFailureLimit < 3) {
+    throw new TypeError(
+      "Identity loginFailureLimit must be an integer of at least 3",
+    );
+  }
+  if (options.requireSecondFactor === true && options.secondFactor === undefined)
+    throw new TypeError(
+      "Identity requireSecondFactor needs a secondFactor implementation",
+    );
+  const refreshTokenRetryGraceSeconds =
+    options.refreshTokenRetryGraceSeconds ?? 30;
+  if (
+    !Number.isSafeInteger(refreshTokenRetryGraceSeconds) ||
+    refreshTokenRetryGraceSeconds < 0 ||
+    refreshTokenRetryGraceSeconds > 5 * 60
+  ) {
+    throw new TypeError(
+      "Identity refreshTokenRetryGraceSeconds must be an integer from 0 to 300",
+    );
+  }
+  return {
+    issuer: issuer.href.replace(/\/$/u, ""),
+    issuerPath: issuer.pathname.replace(/\/$/u, ""),
+    cookieKeys: [...options.cookieKeys],
+    csrfKey: options.interactionCsrfKey,
+    resources,
+    // Operators configure static clients with the plain secret; the provider
+    // only ever sees and compares the storage hash.
+    staticClients: (options.staticClients ?? []).map((client) =>
+      typeof client.client_secret === "string"
+        ? { ...client, client_secret: hashClientSecret(client.client_secret) }
+        : client,
+    ),
+    unusedDynamicClientTtlSeconds,
+    allowClientMetadataDocuments: options.allowClientMetadataDocuments ?? true,
+    nativeRedirectSchemes: new Set(
+      (options.nativeRedirectSchemes ?? DEFAULT_NATIVE_REDIRECT_SCHEMES).map(
+        (scheme) => scheme.toLowerCase(),
+      ),
+    ),
+    secondFactor: options.secondFactor,
+    requireSecondFactor: options.requireSecondFactor ?? false,
+    loginFailureLimit,
+    accessTokenTtlSeconds: options.accessTokenTtlSeconds ?? 10 * 60,
+    refreshTokenTtlSeconds: options.refreshTokenTtlSeconds ?? 14 * 24 * 60 * 60,
+    refreshTokenRetryGraceSeconds,
+    allowDynamicRegistration: options.allowDynamicRegistration ?? true,
+    allowClientMetadataUrl: options.allowClientMetadataUrl ?? (() => true),
+    fetch: options.fetch ?? globalThis.fetch,
+    secureCookies: options.secureCookies ?? issuer.protocol === "https:",
+    audit: options.audit,
+  };
+};
+
+const emitAudit = (
+  audit: ((event: IdentityOidcAuditEvent) => void) | undefined,
+  event: IdentityOidcAuditEvent,
+): void => {
+  try {
+    audit?.(event);
+  } catch {
+    // Audit output must never change authentication behavior.
+  }
+};
+
+const body = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+const stringField = (value: unknown): string =>
+  typeof value === "string" ? value : "";
+
+const safeErrorField = (error: unknown, key: string): string | undefined => {
+  if (typeof error !== "object" || error === null) return undefined;
+  const value = (error as Readonly<Record<string, unknown>>)[key];
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  return value.replace(/[\u0000-\u001f\u007f]/gu, " ").slice(0, 500);
+};
+
+const METADATA_DOCUMENT_LIMIT_BYTES = 16 * 1_024;
+const METADATA_FAILURE_TTL_MS = 60_000;
+const METADATA_FAILURE_ENTRIES = 1_000;
+
+/** Reads at most `limit` bytes; undefined means the body was larger. */
+const readBounded = async (
+  response: Response,
+  limit: number,
+): Promise<Uint8Array | undefined> => {
+  const declared = Number(response.headers.get("content-length") ?? "NaN");
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+};
+
+/**
+ * Outbound fetch used by the provider for client metadata documents.
+ *
+ * - The body is read through a hard byte limit before anything parses it, so
+ *   a hostile host cannot make Identity buffer an arbitrarily large (or
+ *   highly compressed) document.
+ * - Failed URLs are remembered briefly, so repeated authorization requests
+ *   for the same broken document do not cause repeated outbound requests.
+ * - oidc-provider reads the legacy singular CIMD authentication field, while
+ *   ChatGPT also publishes the newer ordered choice list. Nightmoss uses the
+ *   proven public-client PKCE exchange when `none` is one of those choices.
+ */
+const createMetadataFetch = (
+  fetcher: typeof globalThis.fetch,
+  now: () => number = Date.now,
+) => {
+  const failures = new Map<string, number>();
+  const remember = (url: string): void => {
+    failures.delete(url);
+    failures.set(url, now() + METADATA_FAILURE_TTL_MS);
+    while (failures.size > METADATA_FAILURE_ENTRIES) {
+      const oldest = failures.keys().next().value;
+      if (oldest === undefined) break;
+      failures.delete(oldest);
+    }
+  };
+  const recentlyFailed = (url: string): boolean => {
+    const until = failures.get(url);
+    if (until === undefined) return false;
+    if (until > now()) return true;
+    failures.delete(url);
+    return false;
+  };
+
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const requestUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    let response: Response;
+    try {
+      response = await fetcher(input, init);
+    } catch (error) {
+      remember(requestUrl);
+      throw error;
+    }
+    if (!response.ok) {
+      remember(requestUrl);
+      return response;
+    }
+    const bytes = await readBounded(response, METADATA_DOCUMENT_LIMIT_BYTES);
+    if (bytes === undefined) {
+      remember(requestUrl);
+      return new Response(null, { status: 413 });
+    }
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    const text = Buffer.from(bytes).toString("utf8");
+    const rebuilt = (payload: string): Response =>
+      new Response(payload, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+
+    let metadata: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+        return rebuilt(text);
+      metadata = parsed as Record<string, unknown>;
+    } catch {
+      return rebuilt(text);
+    }
+
+    const choices = metadata["token_endpoint_auth_methods_supported"];
+    if (
+      metadata["client_id"] !== requestUrl ||
+      !Array.isArray(metadata["redirect_uris"]) ||
+      !Array.isArray(choices) ||
+      !choices.includes("none") ||
+      metadata["token_endpoint_auth_method"] === "none"
+    ) {
+      return rebuilt(text);
+    }
+    return rebuilt(
+      JSON.stringify({ ...metadata, token_endpoint_auth_method: "none" }),
+    );
+  };
+  return { fetch, recentlyFailed };
+};
+
+const FAILURE_WINDOW_MS = 15 * 60 * 1_000;
+const FAILURE_ENTRIES = 10_000;
+
+/**
+ * Counts failures per key inside a fixed window that starts with the first
+ * failure. Once the limit is reached the key stays blocked until the window
+ * ends. Memory is bounded; state is per process.
+ */
+const failureWindow = (limit: number, now: () => number = Date.now) => {
+  const entries = new Map<string, { count: number; until: number }>();
+  const live = (key: string) => {
+    const entry = entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.until > now()) return entry;
+    entries.delete(key);
+    return undefined;
+  };
+  return {
+    blocked: (key: string): boolean => (live(key)?.count ?? 0) >= limit,
+    fail(key: string): void {
+      const entry = live(key);
+      entries.delete(key);
+      entries.set(key, {
+        count: (entry?.count ?? 0) + 1,
+        until: entry?.until ?? now() + FAILURE_WINDOW_MS,
+      });
+      while (entries.size > FAILURE_ENTRIES) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    clear: (key: string): void => void entries.delete(key),
+  };
+};
+
+const loginKey = (login: string): string =>
+  login.normalize("NFKC").trim().toLowerCase().slice(0, 320);
+
+const KNOWN_DEVICE_COOKIE = "nightmoss_known_device";
+
+/** Marks a browser that completed a login for this account before. */
+const knownDeviceValue = (key: string, login: string): string =>
+  createHmac("sha256", key)
+    .update("known-device\0")
+    .update(loginKey(login))
+    .digest("base64url");
+
+const cookieValue = (header: string, name: string): string | undefined => {
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator > 0 && part.slice(0, separator).trim() === name)
+      return part.slice(separator + 1).trim();
+  }
+  return undefined;
+};
+
+const sameString = (left: string, right: string): boolean => {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+type SecondFactorStage = "password" | "verified";
+
+interface SecondFactorTicket {
+  readonly accountId: string;
+  readonly login: string;
+}
+
+const SECOND_FACTOR_TICKET_MS = 5 * 60 * 1_000;
+
+/**
+ * Proof, carried in a hidden form field, that this browser passed the
+ * password step (or the whole second factor) for one interaction. It is
+ * bound to the interaction, the browser's cookies and a short lifetime.
+ */
+const secondFactorTicket = (
+  key: string,
+  stage: SecondFactorStage,
+  ticket: SecondFactorTicket,
+  uid: string,
+  cookie: string,
+): string => {
+  const body = Buffer.from(
+    JSON.stringify({
+      s: stage,
+      a: ticket.accountId,
+      l: ticket.login,
+      u: uid,
+      e: Date.now() + SECOND_FACTOR_TICKET_MS,
+    }),
+    "utf8",
+  ).toString("base64url");
+  const signature = createHmac("sha256", key)
+    .update("second-factor\0")
+    .update(body)
+    .update("\0")
+    .update(cookie)
+    .digest("base64url");
+  return `${body}.${signature}`;
+};
+
+const readSecondFactorTicket = (
+  key: string,
+  stage: SecondFactorStage,
+  candidate: unknown,
+  uid: string,
+  cookie: string,
+): SecondFactorTicket | null => {
+  if (typeof candidate !== "string" || candidate.length > 2_048) return null;
+  const [body, signature, ...rest] = candidate.split(".");
+  if (body === undefined || signature === undefined || rest.length > 0)
+    return null;
+  const expected = createHmac("sha256", key)
+    .update("second-factor\0")
+    .update(body)
+    .update("\0")
+    .update(cookie)
+    .digest("base64url");
+  if (!sameString(signature, expected)) return null;
+  try {
+    const value = JSON.parse(
+      Buffer.from(body, "base64url").toString("utf8"),
+    ) as Record<string, unknown>;
+    return value["s"] === stage &&
+      value["u"] === uid &&
+      typeof value["e"] === "number" &&
+      value["e"] > Date.now() &&
+      typeof value["a"] === "string" &&
+      typeof value["l"] === "string"
+      ? { accountId: value["a"], login: value["l"] }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const csrfToken = (key: string, uid: string, cookie: string): string =>
+  createHmac("sha256", key)
+    .update(uid)
+    .update("\0")
+    .update(cookie)
+    .digest("base64url");
+
+const validCsrf = (
+  key: string,
+  uid: string,
+  cookie: string,
+  candidate: unknown,
+): boolean => {
+  if (typeof candidate !== "string" || candidate.length > 100) return false;
+  const actual = Buffer.from(candidate, "utf8");
+  const expected = Buffer.from(csrfToken(key, uid, cookie), "utf8");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+};
+
+const formActionSource = (uri: string): string => {
+  const parsed = new URL(uri);
+  return parsed.protocol === "http:" || parsed.protocol === "https:"
+    ? parsed.origin
+    : parsed.protocol;
+};
+
+const securityHeaders = (issuer: string, redirectUri?: string) => {
+  const formActionSources = new Set([formActionSource(issuer)]);
+  if (redirectUri !== undefined) {
+    formActionSources.add(formActionSource(redirectUri));
+  }
+  return {
+    "cache-control": "no-store",
+    "content-security-policy":
+      "default-src 'none'; style-src 'unsafe-inline'; " +
+      `form-action ${[...formActionSources].join(" ")}; ` +
+      "base-uri 'none'; frame-ancestors 'none'",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+  } as const;
+};
+
+export const createIdentityOidcRuntime = (
+  accounts: IdentityAccountDirectory,
+  artifacts: OidcArtifactStore,
+  inputOptions: IdentityOidcOptions,
+): IdentityOidcRuntime => {
+  const options = normalizeOptions(inputOptions);
+  // `email` is available to configured clients only: self-registered clients
+  // are limited to the scopes listed further down.
+  const scopes = new Set(["openid", "profile", "email", "offline_access"]);
+  for (const resource of options.resources.values()) {
+    for (const scope of resource.scopes) scopes.add(scope);
+  }
+  const registrationEndpoint = `${options.issuer}/reg`;
+  // Self-registered clients are created by anyone on the internet. They may
+  // only ask for the identity scopes and for scopes a resource opted in to.
+  const dynamicClientScopes = new Set(["openid", "profile", "offline_access"]);
+  for (const resource of options.resources.values()) {
+    for (const scope of resource.dynamicClientScopes)
+      dynamicClientScopes.add(scope);
+  }
+  const staticClientIds = new Set(
+    options.staticClients.map((client) => client.client_id),
+  );
+  const isSelfRegistered = (client: ClientRecord | undefined): boolean =>
+    client === undefined ||
+    (!staticClientIds.has(client.clientId) &&
+      managedServiceAccountId(client) === undefined);
+  const metadataFetch = createMetadataFetch(options.fetch);
+  const hashedArtifacts = withHashedTokenIds(artifacts);
+  const refreshSafeArtifacts = withRefreshTokenRetrySafety(
+    hashedArtifacts,
+    options.refreshTokenRetryGraceSeconds,
+  );
+  // Secrets written before hashing was introduced are compared as hashes
+  // too; they are replaced in storage the next time the secret is rotated or
+  // the stored-secret migration runs.
+  // Two concurrent uses of one refresh token must not both see it unconsumed.
+  // Only requests for the same token wait on each other; the lock is taken
+  // when the token endpoint first looks the token up and held until that
+  // request has been answered.
+  const lockRefreshToken = keyedLock();
+  const tokenRequest = new AsyncLocalStorage<Map<string, () => void>>();
+  const providerArtifacts: OidcArtifactStore = {
+    ...refreshSafeArtifacts,
+    async find(model, id) {
+      const held = tokenRequest.getStore();
+      if (model === "RefreshToken" && held !== undefined && !held.has(id)) {
+        held.set(id, () => undefined);
+        held.set(id, await lockRefreshToken(id));
+      }
+      const found = await refreshSafeArtifacts.find(model, id);
+      if (
+        model !== "Client" ||
+        found === null ||
+        typeof found.payload.client_secret !== "string" ||
+        isHashedClientSecret(found.payload.client_secret)
+      )
+        return found;
+      return {
+        ...found,
+        payload: {
+          ...found.payload,
+          client_secret: hashClientSecret(found.payload.client_secret),
+        },
+      };
+    },
+  };
+
+  const configuration = {
+    adapter: createOidcAdapterFactory(providerArtifacts),
+    clients: options.staticClients,
+    // Applications commonly read name and email from the ID token itself and
+    // never call the userinfo endpoint.
+    conformIdTokenClaims: false,
+    claims: {
+      openid: ["sub"],
+      profile: ["name", "preferred_username"],
+      email: ["email", "email_verified"],
+    },
+    scopes: [...scopes],
+    responseTypes: ["code"],
+    clientAuthMethods: ["none", "client_secret_basic"],
+    clientDefaults: {
+      application_type: "native",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    },
+    extraClientMetadata: {
+      properties: [
+        "service_account_id",
+        "allowed_resource",
+        "managed_by",
+        "software_id",
+        "software_version",
+      ],
+      validator(
+        _ctx: unknown,
+        key: string,
+        value: unknown,
+        metadata: Record<string, unknown>,
+      ) {
+        if (value === undefined) return;
+        if (typeof value !== "string" || value.length < 3 || value.length > 2_048)
+          throw new TypeError(`Invalid ${key} client metadata`);
+        if (key === "managed_by" && value !== MANAGED_BY_IDENTITY)
+          throw new TypeError("Invalid managed_by client metadata");
+        // A metadata document is written by the client itself. It must never
+        // be able to claim an administrative binding.
+        if (
+          RESERVED_CLIENT_METADATA.has(key) &&
+          isUrlClientId(metadata["client_id"])
+        )
+          throw new errors.InvalidClientMetadata(
+            `${key} is not permitted for this client`,
+          );
+        metadata[key] = value;
+      },
+    },
+    cookies: {
+      keys: options.cookieKeys,
+      long: {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: options.secureCookies,
+        signed: true,
+      },
+      short: {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: options.secureCookies,
+        signed: true,
+      },
+    },
+    formats: {
+      customizers: {
+        jwt(
+          rawContext: unknown,
+          _token: unknown,
+          structured: { payload: Record<string, unknown> },
+        ) {
+          const serviceAccountId = managedServiceAccountId(
+            (rawContext as OidcContext).oidc?.client,
+          );
+          if (serviceAccountId !== undefined)
+            structured.payload.sub = serviceAccountId;
+        },
+      },
+    },
+    interactions: {
+      url: (_ctx: unknown, interaction: { readonly uid: string }) =>
+        `${options.issuerPath}/interaction/${encodeURIComponent(interaction.uid)}`,
+    },
+    features: {
+      clientCredentials: { enabled: true },
+      devInteractions: { enabled: false },
+      registration: { enabled: false },
+      rpInitiatedLogout: {
+        enabled: true,
+        async logoutSource(rawContext: unknown, form: string) {
+          const context = rawContext as LogoutContext;
+          const hint = context.oidc.entities.IdTokenHint?.payload;
+          // The provider has already verified the hint's signature, issuer
+          // and audience. Confirm automatically only when it names the
+          // account signed in to this browser; anything else needs a click,
+          // so a third-party page cannot silently end someone's session.
+          const automatic =
+            hint !== undefined &&
+            typeof hint.sub === "string" &&
+            hint.sub === context.oidc.session.accountId;
+          const nonce = automatic
+            ? randomBytes(18).toString("base64url")
+            : undefined;
+          const postLogout = context.oidc.params.post_logout_redirect_uri;
+          const headers = securityHeaders(
+            options.issuer,
+            typeof postLogout === "string" ? postLogout : undefined,
+          );
+          for (const [name, value] of Object.entries(headers))
+            context.set(
+              name,
+              name === "content-security-policy" && nonce !== undefined
+                ? `${value}; script-src 'nonce-${nonce}'`
+                : value,
+            );
+          context.type = "html";
+          const clientName = context.oidc.client?.clientName;
+          context.body = logoutPage({
+            form,
+            ...(typeof clientName === "string" ? { clientName } : {}),
+            ...(nonce === undefined ? {} : { automaticNonce: nonce }),
+          });
+        },
+        async postLogoutSuccessSource(rawContext: unknown) {
+          const context = rawContext as LogoutContext;
+          for (const [name, value] of Object.entries(
+            securityHeaders(options.issuer),
+          ))
+            context.set(name, value);
+          context.type = "html";
+          context.body = signedOutPage();
+        },
+      },
+      revocation: { enabled: true },
+      clientIdMetadataDocument: {
+        enabled: options.allowClientMetadataDocuments,
+        ack: "draft-02",
+        cacheDuration: { min: 30, max: 86_400 },
+        allowFetch: async (_ctx: unknown, clientId: string) => {
+          if (metadataFetch.recentlyFailed(clientId)) return false;
+          try {
+            return await options.allowClientMetadataUrl(new URL(clientId));
+          } catch {
+            return false;
+          }
+        },
+        allowClient: async (_ctx: unknown, client: Client) =>
+          [...RESERVED_CLIENT_METADATA].every(
+            (key) => (client as ClientRecord)[key] === undefined,
+          ) &&
+          client.clientAuthMethod === "none" &&
+          (client.grantTypes ?? []).every(
+            (value) =>
+              value === "authorization_code" || value === "refresh_token",
+          ) &&
+          (client.responseTypes ?? []).every((value) => value === "code"),
+      },
+      resourceIndicators: {
+        enabled: true,
+        async getResourceServerInfo(
+          rawContext: unknown,
+          indicator: string,
+          resolvedClient?: Client,
+        ) {
+          const resource = options.resources.get(indicator);
+          if (resource === undefined) throw new errors.InvalidTarget();
+          const client = (resolvedClient ??
+            (rawContext as OidcContext).oidc?.client) as
+            | ClientRecord
+            | undefined;
+          let grantable = resource.scopes;
+          if ((client?.grantTypes ?? []).includes("client_credentials")) {
+            const serviceAccountId = managedServiceAccountId(client);
+            if (
+              serviceAccountId === undefined ||
+              client?.["allowed_resource"] !== indicator
+            )
+              throw new errors.InvalidTarget();
+            const account = await accounts.findAccountById(serviceAccountId);
+            if (account?.status !== "active")
+              throw new errors.InvalidGrant(
+                "Service account is not active",
+              );
+          }
+          else if (isSelfRegistered(client)) {
+            grantable = resource.dynamicClientScopes;
+            if (grantable.length === 0)
+              throw new errors.InvalidTarget(
+                "this resource is not available to self-registered clients",
+              );
+          }
+          return {
+            scope: grantable.join(" "),
+            audience: resource.audience,
+            accessTokenTTL: options.accessTokenTtlSeconds,
+            accessTokenFormat: "jwt",
+            jwt: { sign: { alg: "RS256" } },
+          };
+        },
+      },
+    },
+    discovery: {
+      registration_endpoint: options.allowDynamicRegistration
+        ? registrationEndpoint
+        : undefined,
+    },
+    routes: {
+      authorization: `${options.issuerPath}/auth`,
+      end_session: `${options.issuerPath}/session/end`,
+      jwks: `${options.issuerPath}/jwks`,
+      pushed_authorization_request: `${options.issuerPath}/request`,
+      revocation: `${options.issuerPath}/token/revocation`,
+      token: `${options.issuerPath}/token`,
+      userinfo: `${options.issuerPath}/me`,
+    },
+    findAccount: async (_ctx: unknown, id: string) => {
+      const account = await accounts.findAccountById(id);
+      if (account === null || account.status !== "active") return undefined;
+      return {
+        accountId: account.id,
+        async claims() {
+          return {
+            sub: account.id,
+            name: account.displayName,
+            preferred_username: account.login,
+            // Logins are administrator-assigned; an address is reported
+            // only when the login is one, and never as verified.
+            ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(account.login)
+              ? { email: account.login, email_verified: false }
+              : {}),
+          };
+        },
+      };
+    },
+    // Some OAuth clients (including current ChatGPT CIMD clients) declare the
+    // refresh_token grant without requesting the OIDC-specific offline_access
+    // scope. Honor the declared grant instead of making interoperability depend
+    // on that optional scope name.
+    issueRefreshToken: (_ctx: unknown, client: Client) =>
+      client.grantTypeAllowed("refresh_token"),
+    rotateRefreshToken: true,
+    pkce: {
+      required: () => true,
+    },
+    ttl: {
+      AccessToken: options.accessTokenTtlSeconds,
+      ClientCredentials: options.accessTokenTtlSeconds,
+      AuthorizationCode: 60,
+      Grant: options.refreshTokenTtlSeconds,
+      IdToken: options.accessTokenTtlSeconds,
+      Interaction: 15 * 60,
+      RefreshToken: options.refreshTokenTtlSeconds,
+      Session: 8 * 60 * 60,
+    },
+    extraTokenClaims: async (
+      rawContext: unknown,
+      token: { readonly clientId?: string; readonly accountId?: string },
+    ) => {
+      const serviceAccountId = managedServiceAccountId(
+        (rawContext as OidcContext).oidc?.client,
+      );
+      // Lets resource servers reject tokens issued before a credential reset.
+      const authenticationVersion = (
+        await accounts.findAccountById(serviceAccountId ?? token.accountId ?? "")
+      )?.authenticationVersion;
+      return {
+        token_use: "access",
+        ...(token.clientId === undefined ? {} : { client_id: token.clientId }),
+        ...(serviceAccountId === undefined ? {} : { sub: serviceAccountId }),
+        ...(authenticationVersion === undefined
+          ? {}
+          : { auth_ver: authenticationVersion }),
+      };
+    },
+    fetch: metadataFetch.fetch,
+    async renderError(
+      rawContext: unknown,
+      out: Readonly<Record<string, unknown>>,
+    ) {
+      const context = rawContext as {
+        type: string;
+        body: string;
+        set(name: string, value: string): void;
+      };
+      for (const [name, value] of Object.entries(
+        securityHeaders(options.issuer),
+      ))
+        context.set(name, value);
+      context.type = "html";
+      context.body = errorPage({
+        error: typeof out["error"] === "string" ? out["error"] : "error",
+        ...(typeof out["error_description"] === "string"
+          ? { description: out["error_description"] }
+          : {}),
+      });
+    },
+    jwks: inputOptions.jwks,
+  } as unknown as Configuration;
+
+  const provider = new Provider(options.issuer, configuration);
+  provider.proxy = true;
+  const callback = provider.callback();
+  // Self-registered clients expire unless somebody actually uses them.
+  const usedDynamicClientTtlSeconds = Math.max(
+    options.refreshTokenTtlSeconds,
+    30 * 24 * 60 * 60,
+  );
+  const keepDynamicClient = async (clientId: string): Promise<void> => {
+    const stored = await artifacts.find("Client", clientId);
+    if (stored === null || stored.expiresAt === undefined) return;
+    const wanted = Date.now() + usedDynamicClientTtlSeconds * 1_000;
+    // Avoid a write per token request: renew at most once a day.
+    if (stored.expiresAt.getTime() > wanted - 24 * 60 * 60 * 1_000) return;
+    await artifacts.upsert({
+      model: "Client",
+      id: clientId,
+      payload: stored.payload,
+      expiresAt: new Date(wanted),
+    });
+  };
+  const issuerUrl = new URL(options.issuer);
+  const passwordFailures = failureWindow(options.loginFailureLimit);
+  // A second factor has only a million values, so it gets a tighter budget
+  // and no exemption.
+  const secondFactorFailures = failureWindow(5);
+  let grantLoggingRegistered = false;
+  const interactionRoot = `${options.issuerPath}/interaction`;
+  const registrationPath = `${options.issuerPath}/reg`;
+  const discoveryAliases = new Map([
+    [
+      `${options.issuerPath}/.well-known/openid-configuration`,
+      "/.well-known/openid-configuration",
+    ],
+    [
+      `/.well-known/openid-configuration${options.issuerPath}`,
+      "/.well-known/openid-configuration",
+    ],
+    [
+      `${options.issuerPath}/.well-known/oauth-authorization-server`,
+      "/.well-known/oauth-authorization-server",
+    ],
+    [
+      `/.well-known/oauth-authorization-server${options.issuerPath}`,
+      "/.well-known/oauth-authorization-server",
+    ],
+  ]);
+
+  return Object.freeze({
+    issuer: options.issuer,
+    provider,
+
+    async registerHttp(app: FastifyInstance) {
+      if (!grantLoggingRegistered) {
+        grantLoggingRegistered = true;
+        provider.on(
+          "grant.error",
+          (rawContext: unknown, error: unknown) => {
+            const context = rawContext as OidcGrantContext;
+            app.log.warn(
+              {
+                oauthError: safeErrorField(error, "error"),
+                oauthErrorDescription: safeErrorField(
+                  error,
+                  "error_description",
+                ),
+                oauthErrorDetail: safeErrorField(error, "error_detail"),
+                route: context.oidc?.route,
+                method: context.method,
+                clientAuthMethod:
+                  context.oidc?.client?.clientAuthMethod,
+              },
+              "OIDC token grant failed",
+            );
+          },
+        );
+        provider.on("grant.success", (rawContext: unknown) => {
+          const clientId = (rawContext as OidcContext).oidc?.client?.clientId;
+          if (clientId === undefined) return;
+          keepDynamicClient(clientId).catch((error: unknown) => {
+            app.log.warn({ err: error }, "Could not renew OAuth client");
+          });
+        });
+      }
+      await app.register(async (scope) => {
+        await scope.register(formbody);
+        await scope.register(rateLimit, {
+          global: false,
+          max: 30,
+          timeWindow: "1 minute",
+        });
+
+        const delegateToProvider = async (
+          request: FastifyRequest,
+          reply: FastifyReply,
+          alias?: string,
+        ): Promise<void> => {
+          const requestUrl = new URL(
+            request.raw.url ?? "/",
+            "http://identity.local",
+          );
+          const originalUrl = request.raw.url;
+          const targetPath =
+            alias ?? requestUrl.pathname;
+          request.raw.url = `${targetPath}${requestUrl.search}`;
+          // The provider trusts forwarding headers. Whatever a client or an
+          // intermediate sent, it only ever sees the configured issuer.
+          const headers = request.raw.headers;
+          headers.host = issuerUrl.host;
+          headers["x-forwarded-host"] = issuerUrl.host;
+          headers["x-forwarded-proto"] = issuerUrl.protocol.slice(0, -1);
+          // Stored client secrets are hashes, so the presented secret is
+          // hashed before the provider compares it.
+          if (/^basic /iu.test(headers.authorization ?? "")) {
+            const hashed = hashBasicAuthorization(headers.authorization ?? "");
+            if (hashed === undefined) delete headers.authorization;
+            else headers.authorization = hashed;
+          }
+          reply.hijack();
+          try {
+            await callback(request.raw, reply.raw);
+          } finally {
+            request.raw.url = originalUrl;
+          }
+        };
+
+        const tokenLimit = scope.createRateLimit({ max: 60, timeWindow: "1 minute" });
+        scope.route({
+          method: "POST",
+          url: `${options.issuerPath}/token`,
+          onRequest: async (request, reply) => {
+            const budget = await tokenLimit(request);
+            if (!budget.isAllowed && budget.isExceeded) {
+              return reply.code(429).header("cache-control", "no-store").send({ error: "temporarily_unavailable" });
+            }
+            const held = new Map<string, () => void>();
+            try {
+              await tokenRequest.run(held, () =>
+                delegateToProvider(request, reply),
+              );
+            } finally {
+              for (const release of held.values()) release();
+            }
+          },
+          handler: async () => undefined,
+        });
+
+        // Every authorization request for a URL client id can trigger an
+        // outbound metadata fetch, so the endpoint has its own budget.
+        const authorizationLimit = scope.createRateLimit({
+          max: 60,
+          timeWindow: "1 minute",
+        });
+        scope.route({
+          method: ["GET", "POST"],
+          url: `${options.issuerPath}/auth`,
+          onRequest: async (request, reply) => {
+            const budget = await authorizationLimit(request);
+            if (!budget.isAllowed && budget.isExceeded) {
+              return reply
+                .code(429)
+                .header("cache-control", "no-store")
+                .send({ error: "temporarily_unavailable" });
+            }
+            await delegateToProvider(request, reply);
+          },
+          handler: async () => undefined,
+        });
+
+        scope.route({
+          method: ["GET", "POST", "OPTIONS"],
+          url: `${options.issuerPath}/*`,
+          onRequest: (request, reply) => delegateToProvider(request, reply),
+          handler: async () => undefined,
+        });
+        for (const [path, alias] of discoveryAliases) {
+          scope.route({
+            method: ["GET", "OPTIONS"],
+            url: path,
+            onRequest: (request, reply) =>
+              delegateToProvider(request, reply, alias),
+            handler: async () => undefined,
+          });
+        }
+
+        scope.get(`${interactionRoot}/:uid`, async (request, reply) => {
+          const details = (await provider.interactionDetails(
+            request.raw,
+            reply.raw,
+          )) as unknown as InteractionDetails;
+          const client = await provider.Client.find(details.params.client_id);
+          if (client === undefined)
+            return reply.code(400).send("Unknown client");
+          const clientName =
+            typeof client.clientName === "string"
+              ? client.clientName
+              : client.clientId;
+          const cookie = request.headers.cookie ?? "";
+          const csrf = csrfToken(options.csrfKey, details.uid, cookie);
+          // A client with exactly one registered redirect URI may omit the
+          // parameter; the person deciding still has to see where they go.
+          const registeredRedirects = client.redirectUris ?? [];
+          const redirectTarget =
+            details.params.redirect_uri ??
+            (registeredRedirects.length === 1
+              ? registeredRedirects[0]
+              : undefined);
+          reply
+            .headers(securityHeaders(options.issuer, redirectTarget))
+            .type("text/html; charset=utf-8");
+
+          if (details.prompt.name === "login") {
+            return reply.send(
+              loginPage({
+                action: `${interactionRoot}/${encodeURIComponent(details.uid)}/login`,
+                clientName,
+                csrf,
+                offerSecondFactor:
+                  options.secondFactor !== undefined &&
+                  !options.requireSecondFactor,
+              }),
+            );
+          }
+          if (details.prompt.name === "consent") {
+            const requestedScopes = new Set(
+              (details.params.scope ?? "").split(/\s+/u).filter(Boolean),
+            );
+            const requestedResources = new Set(
+              [details.params.resource ?? []].flat(),
+            );
+            for (const [resource, values] of Object.entries(
+              details.prompt.details.missingResourceScopes ?? {},
+            )) {
+              requestedResources.add(resource);
+              for (const scope of values) requestedScopes.add(scope);
+            }
+            const selfRegistered = isSelfRegistered(client as ClientRecord);
+            const grantableScopes = new Set([
+              "openid",
+              "profile",
+              "offline_access",
+            ]);
+            for (const indicator of requestedResources) {
+              const resource = options.resources.get(indicator);
+              for (const scope of (selfRegistered
+                ? resource?.dynamicClientScopes
+                : resource?.scopes) ?? [])
+                grantableScopes.add(scope);
+            }
+            return reply.send(
+              consentPage({
+                action: `${interactionRoot}/${encodeURIComponent(details.uid)}/confirm`,
+                abortUrl: `${interactionRoot}/${encodeURIComponent(details.uid)}/abort`,
+                clientName,
+                clientId: client.clientId,
+                ...(redirectTarget === undefined
+                  ? {}
+                  : { redirectUri: redirectTarget }),
+                resources: [...requestedResources],
+
+                selfRegistered,
+                // Show what would be granted, not what was asked for.
+                scopes: [...requestedScopes].filter((scope) =>
+                  grantableScopes.has(scope),
+                ),
+                csrf,
+              }),
+            );
+          }
+          return reply.code(400).send("Unsupported authorization interaction");
+        });
+
+        const auditBase = (request: FastifyRequest, startedAt: bigint) => ({
+          event: "auth.login" as const,
+          requestId: request.id,
+          method: "POST" as const,
+          route: `${options.issuerPath}/interaction/:uid/login`,
+          ip: request.ip,
+          ...(request.headers["user-agent"] === undefined
+            ? {}
+            : { userAgent: request.headers["user-agent"].slice(0, 1_024) }),
+          durationMs: Number(process.hrtime.bigint() - startedAt) / 1_000_000,
+        });
+
+        /** Completes the login prompt once every required factor passed. */
+        const finishLogin = async (
+          request: FastifyRequest,
+          reply: FastifyReply,
+          accountId: string,
+          login: string,
+          amr: string[],
+          startedAt: bigint,
+        ): Promise<void> => {
+          emitAudit(options.audit, {
+            ...auditBase(request, startedAt),
+            outcome: "success",
+            actorId: accountId,
+          });
+          // Exempts this browser from the per-account failure throttle.
+          reply.raw.setHeader(
+            "set-cookie",
+            `${KNOWN_DEVICE_COOKIE}=${knownDeviceValue(options.csrfKey, login)}; ` +
+              `Path=${options.issuerPath}; Max-Age=31536000; HttpOnly; SameSite=Lax` +
+              (options.secureCookies ? "; Secure" : ""),
+          );
+          const result: InteractionResults = {
+            login: { accountId, amr },
+          };
+          reply.hijack();
+          await provider.interactionFinished(request.raw, reply.raw, result, {
+            mergeWithLastSubmission: false,
+          });
+        };
+
+        scope.post(
+          `${interactionRoot}/:uid/login`,
+          {
+            config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+          },
+          async (request, reply) => {
+            const startedAt = process.hrtime.bigint();
+            const { uid } = request.params as { uid: string };
+            const values = body(request.body);
+            if (
+              !validCsrf(
+                options.csrfKey,
+                uid,
+                request.headers.cookie ?? "",
+                values.csrf,
+              )
+            ) {
+              emitAudit(options.audit, {
+                event: "auth.login",
+                outcome: "failure",
+                reason: "invalid_csrf",
+                requestId: request.id,
+                method: "POST",
+                route: `${options.issuerPath}/interaction/:uid/login`,
+                ip: request.ip,
+                ...(request.headers["user-agent"] === undefined
+                  ? {}
+                  : {
+                      userAgent: request.headers["user-agent"].slice(0, 1_024),
+                    }),
+                durationMs:
+                  Number(process.hrtime.bigint() - startedAt) / 1_000_000,
+              });
+              return reply
+                .headers(securityHeaders(options.issuer))
+                .code(403)
+                .send("Invalid form token");
+            }
+            const details = (await provider.interactionDetails(
+              request.raw,
+              reply.raw,
+            )) as unknown as InteractionDetails;
+            if (details.prompt.name !== "login")
+              return reply.code(400).send("Login is not expected");
+            const login = stringField(values.login);
+            const cookie = request.headers.cookie ?? "";
+            // Too many failures for this account: refuse without looking at
+            // the password, unless this browser signed in to it before.
+            if (
+              passwordFailures.blocked(loginKey(login)) &&
+              !sameString(
+                cookieValue(cookie, KNOWN_DEVICE_COOKIE) ?? "",
+                knownDeviceValue(options.csrfKey, login),
+              )
+            ) {
+              emitAudit(options.audit, {
+                ...auditBase(request, startedAt),
+                outcome: "failure",
+                reason: "throttled",
+              });
+              return reply
+                .headers(securityHeaders(options.issuer))
+                .type("text/html; charset=utf-8")
+                .code(429)
+                .send(throttledPage());
+            }
+            const account = await accounts.authenticatePassword(
+              login,
+              stringField(values.password),
+            );
+            if (account === null || account.status !== "active") {
+              passwordFailures.fail(loginKey(login));
+              emitAudit(options.audit, {
+                event: "auth.login",
+                outcome: "failure",
+                reason: "invalid_credentials",
+                requestId: request.id,
+                method: "POST",
+                route: `${options.issuerPath}/interaction/:uid/login`,
+                ip: request.ip,
+                ...(request.headers["user-agent"] === undefined
+                  ? {}
+                  : {
+                      userAgent: request.headers["user-agent"].slice(0, 1_024),
+                    }),
+                durationMs:
+                  Number(process.hrtime.bigint() - startedAt) / 1_000_000,
+              });
+              const client = await provider.Client.find(
+                details.params.client_id,
+              );
+              return reply
+                .headers(securityHeaders(options.issuer))
+                .type("text/html; charset=utf-8")
+                .code(401)
+                .send(
+                  loginPage({
+                    action: `${interactionRoot}/${encodeURIComponent(uid)}/login`,
+                    clientName:
+                      client?.clientName ?? client?.clientId ?? "OAuth client",
+                    csrf: csrfToken(
+                      options.csrfKey,
+                      uid,
+                      request.headers.cookie ?? "",
+                    ),
+                    login,
+                    error: "Login or password is incorrect.",
+                  }),
+                );
+            }
+            passwordFailures.clear(loginKey(login));
+            const secondFactor = options.secondFactor;
+            if (secondFactor !== undefined) {
+              const proof = { accountId: account.id, login };
+              const page = {
+                csrf: csrfToken(options.csrfKey, uid, cookie),
+                ticket: secondFactorTicket(
+                  options.csrfKey,
+                  "password",
+                  proof,
+                  uid,
+                  cookie,
+                ),
+              };
+              const html = (await secondFactor.isEnrolled(account.id))
+                ? secondFactorPage({
+                    ...page,
+                    action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor`,
+                  })
+                : options.requireSecondFactor || values.enroll === "on"
+                  ? secondFactorEnrollmentPage({
+                      ...page,
+                      ...(await secondFactor.beginEnrollment(account.id, login)),
+                      action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor/enroll`,
+                      required: options.requireSecondFactor,
+                    })
+                  : undefined;
+              if (html !== undefined)
+                return reply
+                  .headers(
+                    securityHeaders(options.issuer, details.params.redirect_uri),
+                  )
+                  .type("text/html; charset=utf-8")
+                  .send(html);
+            }
+            await finishLogin(request, reply, account.id, login, ["pwd"], startedAt);
+          },
+        );
+
+        /** Shared entry checks of the second-factor steps. */
+        const secondFactorStep = async (
+          request: FastifyRequest,
+          reply: FastifyReply,
+          stage: SecondFactorStage,
+        ) => {
+          const { uid } = request.params as { uid: string };
+          const values = body(request.body);
+          const cookie = request.headers.cookie ?? "";
+          if (!validCsrf(options.csrfKey, uid, cookie, values.csrf)) {
+            await reply
+              .headers(securityHeaders(options.issuer))
+              .code(403)
+              .send("Invalid form token");
+            return null;
+          }
+          const details = (await provider.interactionDetails(
+            request.raw,
+            reply.raw,
+          )) as unknown as InteractionDetails;
+          const proof = readSecondFactorTicket(
+            options.csrfKey,
+            stage,
+            values.ticket,
+            uid,
+            cookie,
+          );
+          if (
+            details.prompt.name !== "login" ||
+            proof === null ||
+            options.secondFactor === undefined
+          ) {
+            await reply
+              .headers(securityHeaders(options.issuer))
+              .code(400)
+              .send("Sign-in step is not expected; start again");
+            return null;
+          }
+          return {
+            uid,
+            cookie,
+            proof,
+            code: stringField(values.code).slice(0, 32),
+            secondFactor: options.secondFactor,
+            page: {
+              csrf: csrfToken(options.csrfKey, uid, cookie),
+              ticket: stringField(values.ticket),
+            },
+            headers: securityHeaders(
+              options.issuer,
+              details.params.redirect_uri,
+            ),
+          };
+        };
+
+        const secondFactorLimit = {
+          config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+        };
+
+        scope.post(
+          `${interactionRoot}/:uid/second-factor`,
+          secondFactorLimit,
+          async (request, reply) => {
+            const startedAt = process.hrtime.bigint();
+            const step = await secondFactorStep(request, reply, "password");
+            if (step === null) return reply;
+            const { accountId, login } = step.proof;
+            const blocked = secondFactorFailures.blocked(accountId);
+            if (blocked || !(await step.secondFactor.verify(accountId, step.code))) {
+              if (!blocked) secondFactorFailures.fail(accountId);
+              emitAudit(options.audit, {
+                ...auditBase(request, startedAt),
+                outcome: "failure",
+                reason: blocked ? "throttled" : "invalid_second_factor",
+                actorId: accountId,
+              });
+              return reply
+                .headers(step.headers)
+                .type("text/html; charset=utf-8")
+                .code(blocked ? 429 : 401)
+                .send(
+                  blocked
+                    ? throttledPage()
+                    : secondFactorPage({
+                        ...step.page,
+                        action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor`,
+                        error: "That code is not valid.",
+                      }),
+                );
+            }
+            secondFactorFailures.clear(accountId);
+            await finishLogin(request, reply, accountId, login, ["pwd", "otp"], startedAt);
+          },
+        );
+
+        scope.post(
+          `${interactionRoot}/:uid/second-factor/enroll`,
+          secondFactorLimit,
+          async (request, reply) => {
+            const step = await secondFactorStep(request, reply, "password");
+            if (step === null) return reply;
+            const { accountId, login } = step.proof;
+            if (await step.secondFactor.isEnrolled(accountId))
+              return reply
+                .headers(step.headers)
+                .code(400)
+                .send("Two-step verification is already set up");
+            const codes = await step.secondFactor.confirmEnrollment(
+              accountId,
+              step.code,
+            );
+            reply.headers(step.headers).type("text/html; charset=utf-8");
+            if (codes === null)
+              return reply.code(401).send(
+                secondFactorEnrollmentPage({
+                  ...step.page,
+                  ...(await step.secondFactor.beginEnrollment(accountId, login)),
+                  action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor/enroll`,
+                  required: options.requireSecondFactor,
+                  error: "That code is not valid.",
+                }),
+              );
+            return reply.send(
+              recoveryCodesPage({
+                csrf: step.page.csrf,
+                ticket: secondFactorTicket(
+                  options.csrfKey,
+                  "verified",
+                  step.proof,
+                  step.uid,
+                  step.cookie,
+                ),
+                action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor/continue`,
+                codes,
+              }),
+            );
+          },
+        );
+
+        scope.post(
+          `${interactionRoot}/:uid/second-factor/continue`,
+          secondFactorLimit,
+          async (request, reply) => {
+            const startedAt = process.hrtime.bigint();
+            const step = await secondFactorStep(request, reply, "verified");
+            if (step === null) return reply;
+            await finishLogin(
+              request,
+              reply,
+              step.proof.accountId,
+              step.proof.login,
+              ["pwd", "otp"],
+              startedAt,
+            );
+          },
+        );
+
+        scope.post(
+          `${interactionRoot}/:uid/confirm`,
+          async (request, reply) => {
+            const { uid } = request.params as { uid: string };
+            const values = body(request.body);
+            if (
+              !validCsrf(
+                options.csrfKey,
+                uid,
+                request.headers.cookie ?? "",
+                values.csrf,
+              )
+            ) {
+              return reply
+                .headers(securityHeaders(options.issuer))
+                .code(403)
+                .send("Invalid form token");
+            }
+            const details = (await provider.interactionDetails(
+              request.raw,
+              reply.raw,
+            )) as unknown as InteractionDetails;
+            if (
+              details.prompt.name !== "consent" ||
+              details.session?.accountId === undefined
+            ) {
+              return reply.code(400).send("Consent is not expected");
+            }
+            const extended = provider as ProviderWithGrant;
+            let grant =
+              details.grantId === undefined
+                ? new extended.Grant({
+                    accountId: details.session.accountId,
+                    clientId: details.params.client_id,
+                  })
+                : await extended.Grant.find(details.grantId);
+            if (grant === undefined)
+              return reply
+                .code(400)
+                .send("Authorization grant no longer exists");
+            const missing = details.prompt.details;
+            if (missing.missingOIDCScope !== undefined) {
+              grant.addOIDCScope(missing.missingOIDCScope.join(" "));
+            }
+            if (missing.missingOIDCClaims !== undefined) {
+              grant.addOIDCClaims([...missing.missingOIDCClaims]);
+            }
+            for (const [resource, resourceScopes] of Object.entries(
+              missing.missingResourceScopes ?? {},
+            )) {
+              grant.addResourceScope(resource, resourceScopes.join(" "));
+            }
+            const grantId = await grant.save();
+            await keepDynamicClient(details.params.client_id);
+            const result: InteractionResults = {
+              consent: details.grantId === undefined ? { grantId } : {},
+            };
+            reply.hijack();
+            await provider.interactionFinished(request.raw, reply.raw, result, {
+              mergeWithLastSubmission: true,
+            });
+          },
+        );
+
+        scope.get(`${interactionRoot}/:uid/abort`, async (request, reply) => {
+          const result: InteractionResults = {
+            error: "access_denied",
+            error_description: "The resource owner denied the request",
+          };
+          reply.hijack();
+          await provider.interactionFinished(request.raw, reply.raw, result, {
+            mergeWithLastSubmission: false,
+          });
+        });
+
+        if (options.allowDynamicRegistration) {
+          scope.post(
+            registrationPath,
+            {
+              config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
+              bodyLimit: 16 * 1_024,
+            },
+            async (request, reply) => {
+              try {
+                const registered = await registerPublicClient(
+                  artifacts,
+                  request.body,
+                  dynamicClientScopes,
+                  new Date(
+                    Date.now() + options.unusedDynamicClientTtlSeconds * 1_000,
+                  ),
+                  options.nativeRedirectSchemes,
+                );
+                emitAudit(options.audit, {
+                  event: "oauth.client.registered",
+                  outcome: "success",
+                  clientId: String(registered["client_id"]),
+                  clientName: String(registered["client_name"]),
+                  redirectUris: registered["redirect_uris"] as string[],
+                  requestId: request.id,
+                  method: "POST",
+                  route: registrationPath,
+                  ip: request.ip,
+                  ...(request.headers["user-agent"] === undefined
+                    ? {}
+                    : {
+                        userAgent: request.headers["user-agent"].slice(
+                          0,
+                          1_024,
+                        ),
+                      }),
+                });
+                return reply
+                  .headers({
+                    "cache-control": "no-store",
+                    pragma: "no-cache",
+                  })
+                  .code(201)
+                  .send(registered);
+              } catch (error) {
+                if (error instanceof DynamicRegistrationError) {
+                  return reply.code(400).send({
+                    error: error.code,
+                    error_description: error.message,
+                  });
+                }
+                throw error;
+              }
+            },
+          );
+        }
+      });
+    },
+  });
+};

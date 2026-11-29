@@ -1,0 +1,26 @@
+{
+  "resources": [
+    {
+      "name": "orders",
+      "resource": "https://orders.example.com/api",
+      "audience": "orders-api",
+      "scopes": ["orders:read", "orders:write", "orders:admin"],
+      "serviceAccountScopes": ["orders:read", "orders:write"],
+      "dynamicClientScopes": []
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "wiki",
+      "name": "Team wiki",
+      "redirectUris": ["https://wiki.example.com/oauth/callback"],
+      "postLogoutRedirectUris": ["https://wiki.example.com/"],
+      "secretHash": "sha256:REPLACE_WITH_OUTPUT_OF_idctl_hash-secret"
+    },
+    {
+      "clientId": "orders-web",
+      "name": "Orders single-page app",
+      "redirectUris": ["https://orders.example.com/callback"]
+    }
+  ]
+}

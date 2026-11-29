@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { identityId } from "@nightmoss-identity/identity-core";
+import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-core/testing";
+import { createTotpService, totpCode } from "./totp-service.js";
+
+test("matches the RFC 6238 SHA-1 reference values", () => {
+  // Secret "12345678901234567890" in base32; six-digit truncation of the
+  // RFC 6238 appendix B values.
+  const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  assert.equal(totpCode(secret, Math.floor(59 / 30)), "287082");
+  assert.equal(totpCode(secret, Math.floor(1111111109 / 30)), "081804");
+  assert.equal(totpCode(secret, Math.floor(1234567890 / 30)), "005924");
+});
+
+test("enrols, verifies without replay and consumes recovery codes", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  let time = Date.parse("2026-11-29T12:00:00.000Z");
+  const service = createTotpService(database, {
+    encryptionKey: Buffer.alloc(32, 9),
+    issuerName: "Nightmoss",
+    now: () => new Date(time),
+  });
+  const user = identityId<"user">("usr_totp");
+  const counter = () => Math.floor(time / 1_000 / 30);
+
+  assert.equal(await service.isEnrolled(user), false);
+  const enrollment = await service.beginEnrollment(user, "admin@example.test");
+  assert.match(enrollment.uri, /^otpauth:\/\/totp\/Nightmoss%3Aadmin%40example\.test\?secret=/u);
+  // Resuming returns the same pending secret.
+  assert.equal(
+    (await service.beginEnrollment(user, "admin@example.test")).secret,
+    enrollment.secret,
+  );
+  // A pending enrolment is not yet a login requirement.
+  assert.equal(await service.isEnrolled(user), false);
+  assert.equal(await service.verify(user, totpCode(enrollment.secret, counter())), false);
+
+  const stored = await database.reads.oauthArtifacts.find("TotpCredential", user);
+  assert.equal(JSON.stringify(stored).includes(enrollment.secret), false);
+
+  assert.equal(await service.confirmEnrollment(user, "000000"), null);
+  const codes = await service.confirmEnrollment(
+    user,
+    totpCode(enrollment.secret, counter()),
+  );
+  assert.equal(codes?.length, 10);
+  assert.equal(await service.isEnrolled(user), true);
+  assert.equal(
+    JSON.stringify(
+      await database.reads.oauthArtifacts.find("TotpCredential", user),
+    ).includes((codes?.[0] ?? "").replace("-", "")),
+    false,
+  );
+
+  // The code that confirmed the enrolment cannot be used again.
+  assert.equal(await service.verify(user, totpCode(enrollment.secret, counter())), false);
+  time += 30_000;
+  const next = totpCode(enrollment.secret, counter());
+  assert.equal(await service.verify(user, next), true);
+  assert.equal(await service.verify(user, next), false);
+  // One step of drift is tolerated, older codes are not.
+  time += 60_000;
+  assert.equal(await service.verify(user, totpCode(enrollment.secret, counter() - 1)), true);
+  time += 120_000;
+  assert.equal(await service.verify(user, totpCode(enrollment.secret, counter() - 3)), false);
+
+  const recovery = codes?.[3] ?? "";
+  assert.equal(await service.verify(user, recovery.toLowerCase()), true);
+  assert.equal(await service.verify(user, recovery), false);
+  assert.equal(await service.verify(user, "AAAAA-AAAAA"), false);
+
+  await assert.rejects(service.beginEnrollment(user, "admin@example.test"));
+  await service.reset(user);
+  assert.equal(await service.isEnrolled(user), false);
+});

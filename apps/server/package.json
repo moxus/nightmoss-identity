@@ -1,0 +1,32 @@
+{
+  "name": "@nightmoss-identity/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "nightmoss-identity": "./dist/main.js",
+    "idctl": "./dist/admin.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "pnpm run build:test && node --test dist-test/test/*.test.js",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('dist-test', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@nightmoss-identity/identity-api": "workspace:*",
+    "@nightmoss-identity/identity-core": "workspace:*",
+    "@nightmoss-identity/identity-oidc": "workspace:*",
+    "@nightmoss-identity/identity-services": "workspace:*",
+    "@nightmoss-identity/identity-storage-mongodb": "workspace:*",
+    "@nightmoss-identity/identity-storage-sqlite": "workspace:*",
+    "@nightmoss-identity/token-validation": "workspace:*",
+    "fastify": "^5.6.2",
+    "jose": "^6.2.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.0"
+  }
+}

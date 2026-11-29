@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-core/testing";
+import { IdentityServiceError } from "./errors.js";
+import { createIdentityService } from "./identity-service.js";
+import { createIdentityUserLifecycleService } from "./user-lifecycle-service.js";
+
+const passwordOptions = {
+  memoryKiB: 8192,
+  passes: 2,
+  parallelism: 2,
+  tagLength: 16,
+  saltLength: 16,
+} as const;
+
+test("runs the complete administrator-controlled user lifecycle without leaking secrets", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  let clock = new Date("2026-01-01T00:00:00.000Z");
+  let bootstrapSequence = 0;
+  let authenticationRandom = 0;
+  const authentication = createIdentityService(database, {
+    passwordHashing: passwordOptions,
+    now: () => clock,
+    randomId: () => `bootstrap_${++bootstrapSequence}`,
+    randomBytes: (size) => Buffer.alloc(size, ++authenticationRandom),
+  });
+  const administrator = await authentication.bootstrapAdministrator({
+    login: "admin@example.test",
+    displayName: "Administrator",
+    password: "Correct-Horse_2026!",
+  });
+  let lifecycleSequence = 0;
+  const lifecycle = createIdentityUserLifecycleService(database, {
+    passwordHashing: passwordOptions,
+    credentials: {
+      setupTtlMs: 60 * 60_000,
+      recoveryTtlMs: 30 * 60_000,
+      tokenBytes: 32,
+    },
+    now: () => clock,
+    randomId: () => `lifecycle_${++lifecycleSequence}`,
+    randomBytes: (size) => Buffer.alloc(size, lifecycleSequence + 2),
+  });
+  const administratorId = administrator.subject as never;
+
+  const issued = await lifecycle.createPendingUser({
+    actorId: administratorId,
+    login: "USER@example.test",
+    displayName: "User",
+  });
+  assert.equal(issued.user.status, "pending-setup");
+  assert.equal(
+    JSON.stringify(
+      await lifecycle.getUser(administratorId, issued.user.id),
+    ).includes(issued.credential),
+    false,
+  );
+  assert.equal(
+    JSON.stringify(
+      await lifecycle.listUsers(administratorId, { limit: 10 }),
+    ).includes("idHash"),
+    false,
+  );
+  await assert.rejects(
+    () =>
+      authentication.authenticatePassword({
+        login: "user@example.test",
+        password: "Initial-Secret_2026!",
+      }),
+    isCode("invalid_credentials"),
+  );
+  await assert.rejects(
+    () =>
+      lifecycle.createPendingUser({
+        actorId: issued.user.id,
+        login: "forbidden@example.test",
+        displayName: "Forbidden",
+      }),
+    isCode("forbidden"),
+  );
+
+  clock = new Date("2026-01-01T00:01:00.000Z");
+  const activated = await lifecycle.redeemCredential({
+    credential: issued.credential,
+    password: "Initial-Secret_2026!",
+  });
+  assert.equal(activated.status, "active");
+  await assert.rejects(
+    () =>
+      lifecycle.redeemCredential({
+        credential: issued.credential,
+        password: "Initial-Secret_2026!",
+      }),
+    isCode("invalid_credential"),
+  );
+  const browserSession = await authentication.login({
+    login: "user@example.test",
+    password: "Initial-Secret_2026!",
+  });
+
+  const renamed = await lifecycle.updateUser({
+    actorId: administratorId,
+    userId: issued.user.id,
+    expectedVersion: activated.version,
+    login: "renamed@example.test",
+    displayName: "Renamed User",
+  });
+  assert.equal(renamed.login, "renamed@example.test");
+  await assert.rejects(
+    () =>
+      lifecycle.updateUser({
+        actorId: administratorId,
+        userId: issued.user.id,
+        expectedVersion: activated.version,
+        displayName: "Stale",
+      }),
+    isCode("conflict"),
+  );
+
+  const firstRecovery = await lifecycle.startPasswordRecovery({
+    actorId: administratorId,
+    userId: issued.user.id,
+  });
+  const secondRecovery = await lifecycle.startPasswordRecovery({
+    actorId: administratorId,
+    userId: issued.user.id,
+  });
+  assert.notEqual(firstRecovery.credential, secondRecovery.credential);
+  await assert.rejects(
+    () => authentication.authenticate(browserSession.token),
+    isCode("invalid_session"),
+  );
+  await assert.rejects(
+    () =>
+      lifecycle.redeemCredential({
+        credential: firstRecovery.credential,
+        password: "Recovery-Password_2026!",
+      }),
+    isCode("invalid_credential"),
+  );
+  await lifecycle.redeemCredential({
+    credential: secondRecovery.credential,
+    password: "Recovery-Password_2026!",
+  });
+  await authentication.authenticatePassword({
+    login: "renamed@example.test",
+    password: "Recovery-Password_2026!",
+  });
+
+  const changedSession = await authentication.login({
+    login: "renamed@example.test",
+    password: "Recovery-Password_2026!",
+  });
+  await lifecycle.changePassword({
+    userId: issued.user.id,
+    currentPassword: "Recovery-Password_2026!",
+    newPassword: "Changed-Password_2026!",
+  });
+  await assert.rejects(
+    () => authentication.authenticate(changedSession.token),
+    isCode("invalid_session"),
+  );
+
+  await lifecycle.assignAdministrator({
+    actorId: administratorId,
+    userId: issued.user.id,
+  });
+  await lifecycle.disableUser({
+    actorId: administratorId,
+    userId: issued.user.id,
+  });
+  await assert.rejects(
+    () =>
+      authentication.authenticatePassword({
+        login: "renamed@example.test",
+        password: "Changed-Password_2026!",
+      }),
+    isCode("invalid_credentials"),
+  );
+  await lifecycle.reenableUser({
+    actorId: administratorId,
+    userId: issued.user.id,
+  });
+  await lifecycle.revokeAdministrator({
+    actorId: administratorId,
+    userId: issued.user.id,
+  });
+  await assert.rejects(
+    () =>
+      lifecycle.disableUser({
+        actorId: administratorId,
+        userId: administratorId,
+      }),
+    (error: unknown) =>
+      error instanceof IdentityServiceError &&
+      error.code === "conflict" &&
+      error.message.includes("final active"),
+  );
+
+  const audits = await database.reads.audit.list({ limit: 200 });
+  const serializedAudit = JSON.stringify(audits);
+  assert.equal(serializedAudit.includes(issued.credential), false);
+  assert.equal(serializedAudit.includes(firstRecovery.credential), false);
+  assert.ok(
+    audits.items.some(
+      (event) => event.type === "identity.administrator.assigned",
+    ),
+  );
+  assert.ok(
+    audits.items.some(
+      (event) => event.type === "identity.administrator.revoked",
+    ),
+  );
+  await database.close();
+});
+
+test("allows only one concurrent setup redemption", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  let sequence = 0;
+  const options = {
+    passwordHashing: passwordOptions,
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+    randomId: () => `race_${++sequence}`,
+    randomBytes: (size: number) => Buffer.alloc(size, sequence + 1),
+  };
+  const authentication = createIdentityService(database, options);
+  const administrator = await authentication.bootstrapAdministrator({
+    login: "admin@example.test",
+    displayName: "Administrator",
+    password: "Correct-Horse_2026!",
+  });
+  const lifecycle = createIdentityUserLifecycleService(database, options);
+  const issued = await lifecycle.createPendingUser({
+    actorId: administrator.subject as never,
+    login: "race@example.test",
+    displayName: "Race",
+  });
+  const results = await Promise.allSettled([
+    lifecycle.redeemCredential({
+      credential: issued.credential,
+      password: "Winner-Password_2026!",
+    }),
+    lifecycle.redeemCredential({
+      credential: issued.credential,
+      password: "Winner-Password_2026!",
+    }),
+  ]);
+  assert.equal(
+    results.filter((result) => result.status === "fulfilled").length,
+    1,
+  );
+  assert.equal(
+    results.filter((result) => result.status === "rejected").length,
+    1,
+  );
+  await database.close();
+});
+
+function isCode(code: IdentityServiceError["code"]) {
+  return (error: unknown) =>
+    error instanceof IdentityServiceError && error.code === code;
+}

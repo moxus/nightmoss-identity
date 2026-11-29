@@ -1,0 +1,28 @@
+# `@nightmoss-identity/token-validation`
+
+OAuth resource-server validation for APIs protected by Nightmoss Identity. The package verifies Identity-issued JWT access tokens and returns a provider-neutral `AccessTokenPrincipal`; it makes no application authorization decisions.
+
+```ts
+const validator = createAccessTokenValidator({
+  issuer: "https://identity.example.com",
+  audiences: ["orders-api"],
+  algorithms: ["RS256"],
+  jwks: {
+    uri: "https://identity.example.com/jwks",
+    cacheMaxAgeMs: 600_000,
+  },
+});
+
+const principal = await validator.validateBearer(request.headers.authorization);
+requireExactAudience(principal, "orders-api");
+requireScopes(principal, ["orders:write"]);
+```
+
+`audiences` is an allowlist of exact resource identifiers. Each accepted token must contain a singleton string `aud`; multi-audience access tokens are rejected. Issuer, asymmetric algorithm, signature, time claims, subject, client ID, token ID, OAuth `scope`, and access-token type are checked. Generic JWT and ID-token types are rejected when `typ` is present, as is a non-access `token_use` or an `azp` conflicting with `client_id`.
+
+Configure exactly one key source:
+
+- `jwks` creates a production remote JWKS resolver with bounded request timeout, cooldown, and in-memory cache lifetime;
+- `keyResolver` injects a JOSE-compatible resolver for tests, pinned offline keys, or a future KMS adapter.
+
+Validation errors expose only a stable category and generic message. They retain neither the compact token nor JOSE diagnostics. `issuedAt` and `expiresAt` remain OAuth NumericDate seconds. The returned principal and scope list are frozen.

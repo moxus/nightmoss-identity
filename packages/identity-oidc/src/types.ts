@@ -1,0 +1,178 @@
+import type { AdapterPayload, ClientMetadata, JWKS } from "oidc-provider";
+
+export type MaybePromise<T> = T | Promise<T>;
+
+export interface IdentityAccount {
+  readonly id: string;
+  readonly login: string;
+  readonly displayName: string;
+  readonly status: "active" | "disabled" | "pending-setup";
+  /**
+   * Increases whenever the account's credentials are reset. Issued access
+   * tokens carry it as `auth_ver` so resource servers can reject older ones.
+   */
+  readonly authenticationVersion?: number;
+}
+
+/** Second login factor (authenticator app) offered after the password. */
+export interface IdentitySecondFactor {
+  isEnrolled(accountId: string): Promise<boolean>;
+  /** Starts or resumes an enrolment that is not yet a login requirement. */
+  beginEnrollment(
+    accountId: string,
+    login: string,
+  ): Promise<{ readonly secret: string; readonly uri: string }>;
+  /** Returns one-time recovery codes, or null when the code was wrong. */
+  confirmEnrollment(
+    accountId: string,
+    code: string,
+  ): Promise<readonly string[] | null>;
+  /** Accepts a current code or an unused recovery code exactly once. */
+  verify(accountId: string, code: string): Promise<boolean>;
+}
+
+export interface IdentityAccountDirectory {
+  authenticatePassword(
+    login: string,
+    password: string,
+  ): Promise<IdentityAccount | null>;
+  findAccountById(id: string): Promise<IdentityAccount | null>;
+}
+
+export interface OidcArtifact {
+  readonly model: string;
+  readonly id: string;
+  readonly payload: AdapterPayload;
+  readonly expiresAt?: Date;
+}
+
+/**
+ * Adapter-neutral persistence required by oidc-provider. Implementations must
+ * make upsert/consume/destroy atomic for a model/id pair.
+ */
+export interface OidcArtifactStore {
+  upsert(value: OidcArtifact): Promise<void>;
+  find(model: string, id: string): Promise<OidcArtifact | null>;
+  findByUserCode(model: string, userCode: string): Promise<OidcArtifact | null>;
+  findByUid(model: string, uid: string): Promise<OidcArtifact | null>;
+  consume(model: string, id: string, consumedAt: Date): Promise<void>;
+  destroy(model: string, id: string): Promise<void>;
+  revokeByGrantId(model: string, grantId: string): Promise<void>;
+  /**
+   * Removes artifacts whose expiry lies before the given instant and returns
+   * how many were removed. Optional so embedders without durable storage can
+   * omit it; the runtime store implements it and runs it periodically.
+   */
+  deleteExpired?(before: Date): Promise<number>;
+}
+
+export interface IdentityResourceServer {
+  /** Exact RFC 8707 resource parameter accepted from clients. */
+  readonly resource: string;
+  /** Exact JWT audience emitted for the resource server. */
+  readonly audience: string;
+  readonly scopes: readonly string[];
+  /**
+   * Scopes a self-registered client (Dynamic Client Registration or a Client
+   * ID Metadata Document) may be granted on this resource. Such clients are
+   * created by anyone on the internet, so the default is none: only clients
+   * the operator configured or the Identity administration created can reach
+   * the resource unless it opts in here.
+   */
+  readonly dynamicClientScopes?: readonly string[];
+}
+
+export interface IdentityOidcOptions {
+  readonly issuer: string;
+  readonly jwks: JWKS;
+  /** At least two high-entropy values; used by oidc-provider cookie signing. */
+  readonly cookieKeys: readonly string[];
+  /** Separate high-entropy key for interaction form CSRF tokens. */
+  readonly interactionCsrfKey: string;
+  readonly resources: readonly IdentityResourceServer[];
+  readonly staticClients?: readonly ClientMetadata[];
+  readonly accessTokenTtlSeconds?: number;
+  readonly refreshTokenTtlSeconds?: number;
+  /**
+   * One-use recovery window for a just-rotated refresh token. This absorbs a
+   * lost token response or a near-concurrent retry without keeping the
+   * predecessor generally reusable.
+   */
+  readonly refreshTokenRetryGraceSeconds?: number;
+  readonly allowDynamicRegistration?: boolean;
+  /** Enables Client ID Metadata Document clients. Defaults to true. */
+  readonly allowClientMetadataDocuments?: boolean;
+  /**
+   * Decides per metadata URL whether it may be fetched. Runs before any
+   * outbound request; return false for hosts outside the deployment's policy.
+   */
+  readonly allowClientMetadataUrl?: (url: URL) => MaybePromise<boolean>;
+  /**
+   * Private-use URI schemes a self-registered native client may use for its
+   * redirect, in addition to reverse-domain schemes (which contain a dot, as
+   * RFC 8252 section 7.1 requires). Defaults to `cursor` and `vscode`.
+   */
+  readonly nativeRedirectSchemes?: readonly string[];
+  /** Enables the second login factor. Without it logins are password-only. */
+  readonly secondFactor?: IdentitySecondFactor;
+  /**
+   * Requires every person to use a second factor; accounts without one enrol
+   * during their next login. Default false: enrolment is offered, not forced.
+   */
+  readonly requireSecondFactor?: boolean;
+  /**
+   * Failed logins per account within 15 minutes before further attempts are
+   * refused for 15 minutes. A browser that signed in to the account before is
+   * exempt, so an attacker cannot lock the owner out. Default 10.
+   */
+  readonly loginFailureLimit?: number;
+  /**
+   * Lifetime of a dynamically registered client that nobody has authorized
+   * yet. Defaults to one day.
+   */
+  readonly unusedDynamicClientTtlSeconds?: number;
+  /** Injectable for deterministic CIMD tests and controlled outbound policy. */
+  readonly fetch?: typeof globalThis.fetch;
+  readonly secureCookies?: boolean;
+  readonly audit?: (event: IdentityOidcAuditEvent) => void;
+}
+
+export interface IdentityClientRegistrationAuditEvent {
+  readonly event: "oauth.client.registered";
+  readonly outcome: "success";
+  readonly clientId: string;
+  readonly clientName: string;
+  readonly redirectUris: readonly string[];
+  readonly requestId: string;
+  readonly method: "POST";
+  readonly route: string;
+  readonly ip: string;
+  readonly userAgent?: string;
+}
+
+export type IdentityOidcAuditEvent =
+  | IdentityLoginAuditEvent
+  | IdentityClientRegistrationAuditEvent;
+
+export interface IdentityLoginAuditEvent {
+  readonly event: "auth.login";
+  readonly outcome: "success" | "failure";
+  readonly reason?:
+    | "invalid_csrf"
+    | "invalid_credentials"
+    | "invalid_second_factor"
+    | "throttled";
+  readonly actorId?: string;
+  readonly requestId: string;
+  readonly method: "POST";
+  readonly route: string;
+  readonly ip: string;
+  readonly userAgent?: string;
+  readonly durationMs: number;
+}
+
+export interface IdentityOidcRuntime {
+  readonly issuer: string;
+  readonly provider: import("oidc-provider").default;
+  registerHttp(app: import("fastify").FastifyInstance): Promise<void>;
+}
