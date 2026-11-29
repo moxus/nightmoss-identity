@@ -5,6 +5,7 @@
   import People from "./People.svelte";
   import Accounts from "./Accounts.svelte";
   import Audit from "./Audit.svelte";
+  import Issuer from "./Issuer.svelte";
   import Resources from "./Resources.svelte";
   import Applications from "./Applications.svelte";
 
@@ -117,6 +118,7 @@
             </a>
           {/each}
         </div>
+        <Issuer />
         <Audit {api} compact />
       {:else if section === "people"}
         <People {api} currentUserId={session.user.id} />
