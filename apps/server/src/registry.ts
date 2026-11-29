@@ -28,6 +28,7 @@ import {
 
 const RESOURCE = "ManagedResource";
 type AccessMode = "all-people" | "assigned";
+const CONFIGURED_NAME = "ConfiguredResourceName";
 const POLICY = "HumanResourcePolicy";
 const MEMBERS = (name: string) => "HumanResourceMembers:" + name;
 const MIGRATION = "ResourceAccessMigration";
@@ -241,16 +242,8 @@ export class IdentityRegistry {
         throw new ConfigurationError(
           "Configured resource collides with the Identity management resource",
         );
-      const artifacts = this.#database.reads.oauthArtifacts;
-      if (
-        (await artifacts.find(RESOURCE, resource.name)) !== null ||
-        (await artifacts.find(RESOURCE_INDICATOR, resource.resource)) !==
-          null ||
-        (await artifacts.find(RESOURCE_AUDIENCE, resource.audience)) !== null
-      )
-        throw new ConfigurationError(
-          `Configured resource "${resource.name}" collides with a managed resource`,
-        );
+      if (await this.#database.reads.oauthArtifacts.find(RESOURCE, resource.name))
+        throw new ConfigurationError(`Configured resource "${resource.name}" collides with a managed resource`);
     }
     for (const client of this.#config.clients) {
       if (
@@ -270,10 +263,20 @@ export class IdentityRegistry {
     }
     await this.#database.transaction(async repositories => {
       const store = repositories.oauthArtifacts;
+      const now = new Date().toISOString();
+      for (const entry of this.#config.resources) {
+        // Keep names, audiences and indicators bound to their original resource.
+        // A later registration must not inherit another endpoint's human assignments.
+        for (const [model, key] of [[CONFIGURED_NAME, entry.name], [RESOURCE_INDICATOR, entry.resource], [RESOURCE_AUDIENCE, entry.audience]] as const) {
+          const owner = await store.find(model, key);
+          if (!owner) await store.insert(artifact(model, key, { name: entry.name, source: "configured" }, now));
+          else if (owner.payload.name !== entry.name || owner.payload.source !== "configured")
+            throw new ConfigurationError(`Configured resource "${entry.name}" collides with a previous registration`);
+        }
+      }
       if (await store.find(MIGRATION, "v1")) return;
       const existing = await list(repositories, RESOURCE);
       const users = await repositories.users.list({ limit: 1 });
-      const now = new Date().toISOString();
       // Snapshot the configured resources of an existing installation once.
       if (users.items.length || existing.length || existsSync(join(this.#config.keysDirectory, "signing-key-ring.json"))) {
         for (const name of [...this.#config.resources.map(item => item.name), ...existing.map(item => item.id)]) {
@@ -467,7 +470,7 @@ export class IdentityRegistry {
       const id = name ?? values.name;
       if (typeof id !== "string") throw invalid("name is required");
       const reserved = [this.#builtinResource, ...this.#config.resources];
-      if (reserved.some((resource) => resource.name === id)) throw readOnly();
+      if (reserved.some((resource) => resource.name === id) || await repositories.oauthArtifacts.find(CONFIGURED_NAME, id)) throw readOnly();
       const { current, prior } = await this.#prior<ResourceConfig>(
         repositories,
         RESOURCE,
