@@ -193,3 +193,13 @@ test("the console signs in on an HTTP loopback development issuer", async (t) =>
   assert.equal(approved.statusCode, 302, approved.body);
   assert.equal((await client.request("/admin/session")).statusCode, 200);
 });
+
+test("an expired browser callback offers a fresh administrator sign-in", async (t) => {
+  const harness = await start(t);
+  const response = await harness.app.inject({
+    url: harness.base + "/admin/callback",
+    headers: { accept: "text/html" },
+  });
+  assert.equal(response.statusCode, 400);
+  assert.match(response.body, /href="\.\/login"/u);
+});

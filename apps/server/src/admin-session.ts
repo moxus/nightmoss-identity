@@ -170,7 +170,21 @@ export const createAdminSessions = (
         scope.get<{
           Querystring: { state?: string; code?: string };
         }>(`${root}/callback`, async (request, reply) => {
-          const invalid = () => reply.code(400).send({ error: "invalid_console_login" });
+          const fail = (status: 400 | 403) => {
+            reply.code(status);
+            if (!request.headers.accept?.includes("text/html")) {
+              return reply.send({ error: status === 403 ? "forbidden" : "invalid_console_login" });
+            }
+            const message = status === 403
+              ? "Sign in with an active administrator account to open the console."
+              : "This sign-in request is incomplete or expired. Start a new sign-in to continue.";
+            return reply.type("text/html").send(
+              '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+              '<title>Administrator sign-in</title><main><h1>Administrator sign-in</h1>' +
+              '<p>' + message + '</p><a href="./login">Sign in again</a></main></html>',
+            );
+          };
+          const invalid = () => fail(400);
           const key = readCookie(request, loginCookie);
           const { state, code } = request.query;
           if (key === undefined || typeof code !== "string" || code.length === 0)
@@ -219,11 +233,11 @@ export const createAdminSessions = (
             principal.clientId !== ADMIN_WEB_CLIENT_ID ||
             user === null ||
             principal.authenticationVersion !== user.authenticationVersion
-          ) return reply.code(403).send({ error: "forbidden" });
+          ) return fail(403);
           const userId = identityId<"user">(user.subject);
           const administratorVersion = await lifecycle.administratorAssignmentVersion(userId);
           if (administratorVersion === null)
-            return reply.code(403).send({ error: "forbidden" });
+            return fail(403);
 
           const sessionKey = opaqueToken();
           const startedAt = new Date();
