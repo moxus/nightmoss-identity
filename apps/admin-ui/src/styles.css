@@ -52,7 +52,7 @@ main:has(.back) .page-heading { display: none; }
 .record-content { display: grid; flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .audit time { flex: 0 0 auto; padding-top: .12rem; }
 .badge { white-space: normal; font-size: .8rem; font-weight: 600; background: var(--tint); padding: .25rem .5rem; border-radius: .25rem; align-self: center; }
-.badge.disabled { background: #342b29; color: #f6cbc3; }
+.badge.disabled { background: #342b29; color: #cfb8b2; }
 .empty { border: 1px dashed var(--line); border-radius: 6px; padding: 1rem; max-width: none; }
 .details { display: grid; grid-template-columns: minmax(8rem, .35fr) minmax(0, 1fr); padding-block: .25rem; margin-block: 1.1rem; }
 .details dt, .details dd { border-bottom: 1px solid var(--line); padding-block: .6rem; }
@@ -62,7 +62,7 @@ main:has(.back) .page-heading { display: none; }
 .back { margin-bottom: .75rem; }
 .notice { padding: .85rem 1rem; border-left: .2rem solid var(--muted); background: var(--tint); margin-block: 1rem; }
 .notice p { margin-top: 0; }
-.notice.error { background: #302022; border-color: #c67373; color: #ffcccc; }
+.notice.error { background: #302022; border-color: #c67373; color: #d6b7b7; }
 .notice.error p { color: inherit; }
 .editor { display: grid; gap: 1.15rem; margin-top: 1.15rem; max-width: 54rem; }
 .narrow { max-width: 34rem; }
@@ -89,7 +89,7 @@ dialog {
   background: var(--surface);
   color: var(--ink);
 }
-dialog::backdrop { background: #000a; }
+dialog::backdrop { background: #17171780; }
 dialog .actions { margin-top: 1rem; }
 
 @media (max-width: 520px) {

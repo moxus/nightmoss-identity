@@ -15,8 +15,8 @@ export function identityPage(title: string, body: string): string {
     .identity-page form { display: grid; gap: 12px; margin-top: 18px; }
     .identity-page form > button { justify-self: start; }
     .inline { display: flex; align-items: center; gap: 8px; }
-    .error, .warning { padding: 12px 16px; border-left: 3px solid #c67373; background: #302022; color: #ffcccc; }
-    .warning { border-color: #c6a66e; color: #f4dfb7; background: #29251f; }
+    .error, .warning { padding: 12px 16px; border-left: 3px solid #c67373; background: #302022; color: #d6b7b7; }
+    .warning { border-color: #c6a66e; color: #cec0a7; background: #29251f; }
     .codes { columns: 2; padding-left: 1.3rem; }
     details { margin-block: 16px; } summary { cursor: pointer; }
   </style>
