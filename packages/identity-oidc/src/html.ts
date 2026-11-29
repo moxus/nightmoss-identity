@@ -1,3 +1,5 @@
+import { identityPage as layout } from "@nightmoss-identity/http-kit/identity-page";
+
 const escapeHtml = (value: string): string =>
   value
     .replaceAll("&", "&amp;")
@@ -5,34 +7,6 @@ const escapeHtml = (value: string): string =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
-
-const layout = (title: string, body: string): string => `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(title)}</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111827; color: #f9fafb; }
-    main { width: min(28rem, calc(100% - 2rem)); padding: 2rem; border-radius: .75rem; background: #1f2937; box-shadow: 0 1rem 3rem #0008; }
-    h1 { margin-top: 0; }
-    label { display: grid; gap: .35rem; margin: 1rem 0; }
-    input { font: inherit; padding: .7rem; border: 1px solid #6b7280; border-radius: .4rem; }
-    button, a.action { font: inherit; display: inline-block; padding: .7rem 1rem; border: 0; border-radius: .4rem; background: #2563eb; color: white; text-decoration: none; cursor: pointer; }
-    button.secondary, a.secondary { background: #4b5563; }
-    .actions { display: flex; gap: .75rem; align-items: center; margin-top: 1.5rem; }
-    .error { padding: .75rem; border-left: .25rem solid #ef4444; background: #7f1d1d; }
-    .detail { overflow-wrap: anywhere; color: #d1d5db; }
-    .warning { padding: .75rem; border-left: .25rem solid #f59e0b; background: #78350f; }
-    .target { overflow-wrap: anywhere; font-size: 1.1rem; }
-    label.inline { display: flex; align-items: center; gap: .5rem; }
-    .codes { columns: 2; padding-left: 1.2rem; font-size: 1.05rem; }
-    a { color: #93c5fd; }
-  </style>
-</head>
-<body><main>${body}</main></body>
-</html>`;
 
 /** Where a redirect really leads: host for web, scheme for native callbacks. */
 const redirectHost = (value: string): string => {
@@ -209,7 +183,7 @@ export const consentPage = (input: {
     <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">
     <div class="actions">
       <button type="submit">Allow</button>
-      <a class="action secondary" href="${escapeHtml(input.abortUrl)}">Deny</a>
+      <a class="button secondary" href="${escapeHtml(input.abortUrl)}">Deny</a>
     </div>
   </form>`,
   );

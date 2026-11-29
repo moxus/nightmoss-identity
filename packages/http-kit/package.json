@@ -7,7 +7,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./identity-page": {
+      "types": "./dist/identity-page.d.ts",
+      "import": "./dist/identity-page.js"
+    },
+    "./identity.css": "./identity.css"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

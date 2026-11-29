@@ -1,3 +1,4 @@
+import { identityPage } from "@nightmoss-identity/http-kit/identity-page";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { RequestQuota } from "@nightmoss-identity/http-kit";
 import { identityId } from "@nightmoss-identity/identity-core";
@@ -179,9 +180,8 @@ export const createAdminSessions = (
               ? "Sign in with an active administrator account to open the console."
               : "This sign-in request is incomplete or expired. Start a new sign-in to continue.";
             return reply.type("text/html").send(
-              '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-              '<title>Administrator sign-in</title><main><h1>Administrator sign-in</h1>' +
-              '<p>' + message + '</p><a href="./login">Sign in again</a></main></html>',
+              identityPage("Administrator sign-in",
+                `<h1>Administrator sign-in</h1><p>${message}</p><a class="button primary" href="./login">Sign in again</a>`),
             );
           };
           const invalid = () => fail(400);

@@ -1,3 +1,4 @@
+import { identityPage } from "@nightmoss-identity/http-kit/identity-page";
 import { ApiHttpError, consumePrincipalQuota, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
 import { identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
 import {
@@ -63,24 +64,7 @@ const escapeHtml = (value: string): string =>
 const credentialSetupPage = (input: {
   readonly error?: string;
   readonly complete?: boolean;
-} = {}): string => `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Set up your account</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111827; color: #f9fafb; }
-    main { width: min(30rem, calc(100% - 2rem)); padding: 2rem; border-radius: .75rem; background: #1f2937; box-shadow: 0 1rem 3rem #0008; }
-    h1 { margin-top: 0; }
-    label { display: grid; gap: .35rem; margin: 1rem 0; }
-    input { font: inherit; padding: .7rem; border: 1px solid #6b7280; border-radius: .4rem; }
-    button, a { font: inherit; display: inline-block; padding: .7rem 1rem; border: 0; border-radius: .4rem; background: #2563eb; color: white; text-decoration: none; cursor: pointer; }
-    .error { padding: .75rem; border-left: .25rem solid #ef4444; background: #7f1d1d; }
-  </style>
-</head>
-<body><main>
+} = {}): string => identityPage("Set up your account", `
   <h1>${input.complete === true ? "Account ready" : "Set up your account"}</h1>
   ${input.complete === true
     ? "<p>Your password is set. Return to the application you were signing in to and sign in with it.</p>"
@@ -92,8 +76,7 @@ const credentialSetupPage = (input: {
         <label>Confirm password <input type="password" name="confirmation" autocomplete="new-password" required minlength="${MINIMUM_PASSWORD_LENGTH}" maxlength="1024"></label>
         <button type="submit">Set password</button>
       </form>`}
-</main></body>
-</html>`;
+`);
 
 const userSchema = {
   type: "object",

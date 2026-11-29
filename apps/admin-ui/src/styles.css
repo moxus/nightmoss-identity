@@ -1,50 +1,6 @@
-:root {
-  scrollbar-gutter: stable;
-  color-scheme: dark;
-  --ink: #f5f5f5;
-  --muted: #aaa;
-  --line: #303030;
-  --tint: #222;
-  --surface: #151515;
-  --primary: #3468eb;
-  background: #0b0b0b;
-  color: var(--ink);
-  font: 15px/1.45 Inter, system-ui, sans-serif;
-}
-#app { width: min(860px, calc(100% - 32px)); margin: 0 auto; }
+@import "@nightmoss-identity/http-kit/identity.css";
 
-*, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; }
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: clamp(32px, 6vw, 48px); letter-spacing: -.055em; line-height: 1.05; }
-h2 { font-size: 1.35rem; letter-spacing: -.025em; line-height: 1.25; }
-h3 { font-size: 1.1rem; line-height: 1.3; }
-p { margin-block: .65rem 1rem; color: var(--muted); max-width: 68ch; }
-a { color: var(--ink); text-underline-offset: .18em; }
-small, time { color: var(--muted); font-size: .875rem; }
-code { font-size: .9em; overflow-wrap: anywhere; }
-pre { overflow: auto; font-size: .875rem; }
-button, input, textarea, select { font: inherit; color: inherit; }
-button, .button {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  padding: .45rem .8rem;
-  min-height: 38px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-}
-button:hover:not(:disabled), .button:hover { background: var(--tint); }
-.primary { background: var(--primary); border-color: var(--ink); color: white; }
-.primary:hover:not(:disabled), .primary.button:hover { background: #2458da; }
-button:disabled { opacity: .6; cursor: default; }
-:focus-visible { outline: 3px solid #739eff; outline-offset: 3px; }
-[tabindex="-1"]:focus { outline: none; }
+.session { display: flex; align-items: center; gap: 12px; }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -58,15 +14,11 @@ button:disabled { opacity: .6; cursor: default; }
 .skip-link { position: fixed; z-index: 2; top: .5rem; left: .5rem; padding: .6rem; background: var(--surface); transform: translateY(-200%); }
 .skip-link:focus { transform: none; }
 
-.masthead, .session { display: flex; align-items: center; gap: 12px; }
-.masthead { justify-content: space-between; padding: 16px 0; border-bottom: 1px solid var(--line); }
-.brand { color: var(--ink); font-weight: 700; font-size: 18px; letter-spacing: -.6px; text-decoration: none; }
 .session small { overflow-wrap: anywhere; }
 .session button { font-size: 13px; padding: 4px 8px; min-height: 30px; }
 nav { display: flex; flex-wrap: wrap; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 nav a { text-decoration: none; color: var(--ink); border-radius: 4px; padding: 7px 9px; font-size: 14px; font-weight: 600; }
 nav a:hover, nav a[aria-current] { background: var(--tint); }
-main { padding: 30px 0 48px; }
 .page-heading { margin-bottom: 8px; }
 .page-heading p { margin: 6px 0 22px; }
 main:has(.back) .page-heading { display: none; }
@@ -106,7 +58,6 @@ main:has(.back) .page-heading { display: none; }
 .details dt, .details dd { border-bottom: 1px solid var(--line); padding-block: .6rem; }
 .details dt { color: var(--muted); padding-right: .6rem; }
 .details dd { margin: 0; overflow-wrap: anywhere; }
-.actions { display: flex; align-items: start; flex-wrap: wrap; gap: .5rem; }
 .more { margin-top: 1rem; }
 .back { margin-bottom: .75rem; }
 .notice { padding: .85rem 1rem; border-left: .2rem solid #739eff; background: var(--tint); margin-block: 1rem; }
@@ -115,21 +66,6 @@ main:has(.back) .page-heading { display: none; }
 .notice.error p { color: inherit; }
 .editor { display: grid; gap: 1.15rem; margin-top: 1.15rem; max-width: 54rem; }
 .narrow { max-width: 34rem; }
-label { display: grid; gap: .35rem; font-weight: 600; }
-label .hint { font-weight: 400; color: var(--muted); font-size: .875rem; }
-input:not([type="checkbox"]), select, textarea {
-  min-width: 0;
-  width: 100%;
-  min-height: 38px;
-  padding: .45rem .6rem;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  font-weight: 450;
-}
-input[readonly] { background: var(--tint); }
-input[type="checkbox"] { width: 1.2rem; height: 1.2rem; accent-color: var(--ink); }
-textarea { resize: vertical; }
 fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); background: transparent; border-radius: 8px; padding: 1rem; }
 fieldset > label, fieldset > .fields { margin-bottom: .7rem; }
 fieldset > :last-child { margin-bottom: 0; }
@@ -157,7 +93,6 @@ dialog::backdrop { background: #000a; }
 dialog .actions { margin-top: 1rem; }
 
 @media (max-width: 520px) {
-  #app { width: calc(100% - 20px); }
   .masthead { gap: 6px; }
   .session { gap: 6px; }
   .session small { font-size: 11px; }
