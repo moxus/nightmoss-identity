@@ -86,7 +86,7 @@
   <a class="brand" href="#overview">Nightmoss Identity</a>
   {#if session}
     <div class="session">
-      <small title={session.user.displayName}>{location.host}</small>
+      <small>{session.user.displayName}</small>
       <button onclick={signOut} disabled={signingOut}>Sign out</button>
     </div>
   {/if}
