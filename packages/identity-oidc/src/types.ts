@@ -67,6 +67,9 @@ export interface OidcArtifactStore {
 }
 
 export interface IdentityResourceServer {
+  /** Operator-provided name and permission descriptions shown during consent. */
+  readonly name?: string;
+  readonly scopeDescriptions?: Readonly<Record<string, string>>;
   /** Exact RFC 8707 resource parameter accepted from clients. */
   readonly resource: string;
   /** Exact JWT audience emitted for the resource server. */

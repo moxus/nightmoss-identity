@@ -144,11 +144,17 @@ export const initializeIdentity = async (
         },
         resources: [
           {
+            name: "Nightmoss Identity",
+            scopeDescriptions: {
+              "identity:users:read": "View user accounts, applications, protected resources, service accounts and the audit log",
+              "identity:users:write": "Manage users and account recovery, change application and resource settings, and issue or revoke credentials",
+            },
             resource: managementResource(config.issuer),
             audience: MANAGEMENT_AUDIENCE,
             scopes: MANAGEMENT_SCOPES,
           },
           ...config.resources.map((resource) => ({
+            name: resource.name,
             resource: resource.resource,
             audience: resource.audience,
             scopes: resource.scopes,

@@ -154,13 +154,33 @@ export const recoveryCodesPage = (input: {
   </form>`,
   );
 
+const standardPermissions = new Map([
+  ["openid", "Sign you in"],
+  ["profile", "View your name and username"],
+  ["email", "View your email address"],
+  ["offline_access", "Keep access when you are away"],
+]);
+
+function permissionLabel(scope: string): string {
+  const standard = standardPermissions.get(scope);
+  if (standard) return standard;
+  const words = scope.split(":");
+  const action = words.pop();
+  const subject = words.join(" ").replace(/[-_]/gu, " ");
+  if (subject && action === "read") return "Read " + subject;
+  if (subject && action === "write") return "Write " + subject;
+  const label = scope.replace(/[:_-]+/gu, " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 export const consentPage = (input: {
   readonly action: string;
   readonly abortUrl: string;
   readonly clientName: string;
   readonly clientId: string;
   readonly redirectUri?: string;
-  readonly resources?: readonly string[];
+  readonly resources: readonly { url: string; name: string | undefined }[];
+  readonly descriptions: ReadonlyMap<string, string>;
   /** The client registered itself; nobody vouched for its name. */
   readonly selfRegistered?: boolean;
   readonly scopes: readonly string[];
@@ -177,10 +197,14 @@ export const consentPage = (input: {
       : ""
   }
   ${input.redirectUri === undefined ? "" : `<p>You will be sent to<br><strong class="target">${escapeHtml(redirectHost(input.redirectUri))}</strong></p>`}
-  <p class="detail">Client: ${escapeHtml(input.clientId)}</p>
-  ${input.redirectUri === undefined ? "" : `<p class="detail">Redirect: ${escapeHtml(input.redirectUri)}</p>`}
-  ${(input.resources ?? []).map((resource) => `<p class="detail">Access to: ${escapeHtml(resource)}</p>`).join("")}
-  <ul>${input.scopes.map((scope) => `<li>${escapeHtml(scope)}</li>`).join("")}</ul>
+  ${input.resources.map(({ name, url }) => `<p>Access to <strong>${escapeHtml(name?.replace(/[-_]/gu, " ") || redirectHost(url))}</strong></p>`).join("")}
+  <ul>${input.scopes.map((scope) => `<li>${escapeHtml(input.descriptions.get(scope) ?? permissionLabel(scope))}</li>`).join("")}</ul>
+  <details><summary>Technical details</summary>
+    <p class="detail">Client: ${escapeHtml(input.clientId)}</p>
+    ${input.redirectUri === undefined ? "" : `<p class="detail">Redirect: ${escapeHtml(input.redirectUri)}</p>`}
+    ${input.resources.map(({ url }) => `<p class="detail">Access to: ${escapeHtml(url)}</p>`).join("")}
+    <p class="detail">OAuth scopes: ${input.scopes.map(escapeHtml).join(" ")}</p>
+  </details>
   <form method="post" action="${escapeHtml(input.action)}">
     <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">
     <div class="actions">

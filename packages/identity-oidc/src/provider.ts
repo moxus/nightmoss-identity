@@ -1328,10 +1328,16 @@ export const createIdentityOidcRuntime = (
             const grantableScopes = new Set([
               "openid",
               "profile",
+              "email",
               "offline_access",
             ]);
+            const consentResources = [];
+            const descriptions = new Map<string, string>();
             for (const indicator of requestedResources) {
               const resource = await findResource(indicator);
+              consentResources.push({ url: indicator, name: resource?.name });
+              for (const [scope, description] of Object.entries(resource?.scopeDescriptions ?? {}))
+                descriptions.set(scope, description);
               for (const scope of (selfRegistered
                 ? resource?.dynamicClientScopes
                 : resource?.scopes) ?? [])
@@ -1346,7 +1352,8 @@ export const createIdentityOidcRuntime = (
                 ...(redirectTarget === undefined
                   ? {}
                   : { redirectUri: redirectTarget }),
-                resources: [...requestedResources],
+                resources: consentResources,
+                descriptions,
 
                 selfRegistered,
                 // Show what would be granted, not what was asked for.

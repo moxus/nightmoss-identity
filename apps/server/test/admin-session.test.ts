@@ -59,6 +59,15 @@ const browser = ({ app, base, config }: Harness) => {
       assert.ok(action && csrf, response.body);
       const form = new URLSearchParams({ csrf });
       if (ticket !== undefined) form.set("ticket", ticket);
+      if (action.endsWith("/confirm")) {
+        const [summary, details] = response.body.split("<details>");
+        assert.match(summary!, /Access to <strong>Nightmoss Identity<\/strong>/u);
+        assert.match(summary!, /<li>Sign you in<\/li>/u);
+        assert.match(summary!, /View user accounts/u);
+        assert.match(summary!, /Manage users and account recovery/u);
+        assert.doesNotMatch(summary!, /identity:users:/u);
+        assert.match(details!, /identity:users:write/u);
+      }
       if (action.endsWith("/login")) {
         form.set("login", credentials.login);
         form.set("password", credentials.password);
