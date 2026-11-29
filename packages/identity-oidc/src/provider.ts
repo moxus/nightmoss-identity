@@ -33,6 +33,7 @@ import {
   isHashedClientSecret,
   withHashedTokenIds,
 } from "./secrets.js";
+import { createPublicHttpsFetch } from "./public-fetch.js";
 import type {
   IdentityAccountDirectory,
   IdentityOidcAuditEvent,
@@ -351,7 +352,9 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
     refreshTokenRetryGraceSeconds,
     allowDynamicRegistration: options.allowDynamicRegistration ?? true,
     allowClientMetadataUrl: options.allowClientMetadataUrl ?? (() => true),
-    fetch: options.fetch ?? globalThis.fetch,
+    // Client metadata URLs come from untrusted parties: fetch them only
+    // from public HTTPS addresses, never following redirects.
+    fetch: options.fetch ?? createPublicHttpsFetch(),
     secureCookies: options.secureCookies ?? issuer.protocol === "https:",
     audit: options.audit,
   };

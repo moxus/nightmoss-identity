@@ -14,6 +14,9 @@
   a key that lives outside the database.
 - Self-registration is off. When on, such clients are public, limited to
   `dynamicClientScopes`, and always shown a consent page.
+- Client metadata documents are fetched over HTTPS from public addresses
+  only (no loopback, private or link-local targets, checked at connect time),
+  without following redirects, with a size and time limit.
 - Redirect URIs match exactly; self-registered clients may only use loopback
   addresses, HTTPS, or the allowed private schemes.
 - A disabled account, password change or recovery invalidates the account's

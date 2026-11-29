@@ -35,3 +35,4 @@ export type {
   OidcArtifact,
   OidcArtifactStore,
 } from "./types.js";
+export * from "./public-fetch.js";
