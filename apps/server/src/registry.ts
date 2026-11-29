@@ -1,9 +1,8 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   IdentityAlreadyExistsError,
   identityId,
+  resourceAccessMigrationMarker,
   isActiveIdentityAdministratorAssignment,
   type IdentityDatabaseAdapter,
   type IdentityRepositories,
@@ -31,7 +30,6 @@ type AccessMode = "all-people" | "assigned";
 const CONFIGURED_NAME = "ConfiguredResourceName";
 const POLICY = "HumanResourcePolicy";
 const MEMBERS = (name: string) => "HumanResourceMembers:" + name;
-const MIGRATION = "ResourceAccessMigration";
 const APPLICATION = "ManagedApplication";
 const RESOURCE_AUDIENCE = "ManagedResourceAudience";
 const RESOURCE_INDICATOR = "ManagedResourceIndicator";
@@ -274,16 +272,13 @@ export class IdentityRegistry {
             throw new ConfigurationError(`Configured resource "${entry.name}" collides with a previous registration`);
         }
       }
-      if (await store.find(MIGRATION, "v1")) return;
+      const marker = resourceAccessMigrationMarker(now);
+      if (await store.find(marker.model, marker.id)) return;
       const existing = await list(repositories, RESOURCE);
-      const users = await repositories.users.list({ limit: 1 });
-      // Snapshot the configured resources of an existing installation once.
-      if (users.items.length || existing.length || existsSync(join(this.#config.keysDirectory, "signing-key-ring.json"))) {
-        for (const name of [...this.#config.resources.map(item => item.name), ...existing.map(item => item.id)]) {
-          await store.insert(artifact(POLICY, name, { mode: "all-people" }, now));
-        }
+      for (const name of [...this.#config.resources.map(item => item.name), ...existing.map(item => item.id)]) {
+        await store.insert(artifact(POLICY, name, { mode: "all-people" }, now));
       }
-      await store.insert(artifact(MIGRATION, "v1", {}, now));
+      await store.insert(marker);
     });
   }
 

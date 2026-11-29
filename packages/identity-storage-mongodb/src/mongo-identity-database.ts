@@ -1,4 +1,5 @@
 import {
+  resourceAccessMigrationMarker,
   IdentityAlreadyExistsError,
   IdentityConflictError,
   IdentityNotFoundError,
@@ -75,6 +76,12 @@ export class MongoIdentityDatabaseAdapter implements IdentityDatabaseAdapter {
     if (this.#open) return;
     if (this.#owns) await this.#client.connect();
     this.#db = this.#client.db(this.#name);
+    const users = identityCollectionName(this.#prefix, "users");
+    if (!await this.#db.listCollections({ name: users }, { nameOnly: true }).hasNext()) {
+      const marker = resourceAccessMigrationMarker();
+      const artifacts = this.#db.collection<MongoIdentityDocument>(identityCollectionName(this.#prefix, "oauthArtifacts"));
+      await artifacts.updateOne({ _id: key(marker.model, marker.id) }, { $setOnInsert: marker }, { upsert: true });
+    }
     await indexes(this.#db, this.#prefix);
     this.#open = true;
   }

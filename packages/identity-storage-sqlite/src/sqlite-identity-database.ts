@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  resourceAccessMigrationMarker,
   IdentityAlreadyExistsError,
   IdentityConflictError,
   IdentityNotFoundError,
@@ -307,7 +308,7 @@ function migrate(db: DatabaseSync) {
       "unsupported_version",
       "Identity schema is newer than this binary",
     );
-  if (version === 0)
+  if (version === 0) {
     db.exec(`BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,json TEXT NOT NULL,created_at TEXT,natural_key TEXT UNIQUE,version INTEGER);
 CREATE TABLE IF NOT EXISTS password_credentials(id TEXT PRIMARY KEY,json TEXT NOT NULL,created_at TEXT,natural_key TEXT UNIQUE,version INTEGER);
@@ -322,7 +323,15 @@ CREATE INDEX IF NOT EXISTS identity_administrators_page ON identity_administrato
 CREATE TABLE IF NOT EXISTS setup_credentials(id TEXT PRIMARY KEY,json TEXT NOT NULL,created_at TEXT NOT NULL,version INTEGER NOT NULL,user_id TEXT NOT NULL,purpose TEXT NOT NULL,expires_at TEXT NOT NULL,consumed_at TEXT,revoked_at TEXT);
 CREATE INDEX IF NOT EXISTS setup_credentials_user ON setup_credentials(user_id,created_at,id);
 CREATE INDEX IF NOT EXISTS setup_credentials_expiry ON setup_credentials(expires_at);
-PRAGMA user_version=2; COMMIT;`);
+PRAGMA user_version=2;`);
+    try {
+      upsertArtifact(db, resourceAccessMigrationMarker());
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   if (version === 1)
     db.exec(`BEGIN IMMEDIATE;
 ALTER TABLE oauth_artifacts ADD COLUMN account_id TEXT;

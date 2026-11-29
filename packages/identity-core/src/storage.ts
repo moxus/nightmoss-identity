@@ -15,6 +15,12 @@ import type {
   UserId,
 } from "./types.js";
 
+/** Fresh stores already use assigned-only defaults. Older stores receive this
+ * marker after the registry has snapshotted their configured and managed resources. */
+export function resourceAccessMigrationMarker(now = new Date().toISOString()): OAuthArtifact {
+  return { model: "ResourceAccessMigration", id: "v1", payload: {}, version: 0, createdAt: now, updatedAt: now };
+}
+
 export interface IdentityUserRepository {
   insert(value: IdentityUser): Promise<IdentityUser>;
   findById(id: UserId): Promise<IdentityUser | null>;
