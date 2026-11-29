@@ -68,7 +68,8 @@
     if (next === section) return;
     section = next;
     await tick();
-    heading?.focus();
+    heading?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
   }
 
   onMount(() => { void authenticate(); });
@@ -119,8 +120,8 @@
             </a>
           {/each}
         </div>
-        <Audit {api} compact />
         <details class="issuer-info"><summary>Issuer details</summary><Issuer /></details>
+        <Audit {api} compact />
       {:else if section === "people"}
         <People {api} currentUserId={session.user.id} />
       {:else if section === "applications"}
