@@ -86,7 +86,7 @@
   }
 
   function back() {
-    if (!editor) selected = undefined;
+    selected = undefined;
     editor = false;
     notice = "";
     saveError = undefined;
@@ -130,7 +130,7 @@
       resources = previous
         ? resources.map((item) => item.name === saved.name ? saved : item)
         : [...resources, saved];
-      selected = saved;
+      selected = undefined;
       editor = false;
       notice = previous ? "Resource policy updated." : "Endpoint registered.";
       void focusHeading();
@@ -145,15 +145,16 @@
 </script>
 
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Protected resources"}</button>
-  <h2 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit resource policy" : "Register an endpoint") : selected?.name}</h2>
+  <button class="back" onclick={back} disabled={saving}>← Registrations</button>
+  <h1 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit resource policy" : "Add an existing endpoint") : selected?.name}</h1>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
   {#if editor}
-    <p>Register or update an existing API or MCP endpoint. The endpoint must already be hosted and reachable.</p>
+    <p>Set the token policy for an existing API or MCP endpoint.</p>
     <form class="editor" onsubmit={save}>
       <fieldset>
         <legend>Endpoint details</legend>
+        <p>Clients send the resource URL when requesting a token.</p>
         <label>Resource URL <input type="url" required placeholder="https://api.example.com/mcp" bind:value={url} /></label>
         <div class="fields">
           <label>Registration name <input required pattern={idPattern} readonly={!!selected} bind:value={name} /></label>
@@ -162,7 +163,7 @@
       </fieldset>
       <fieldset>
         <legend>Scope permissions</legend>
-        <p>Choose which scopes each client type can request.</p>
+        <p>Self-registered clients include ChatGPT and Claude. Each checked scope can be requested for this endpoint.</p>
         {#if scopes.length > 0}
           <div class="table-scroll">
             <table>
@@ -193,7 +194,7 @@
         </section>
       {/if}
       <div class="actions">
-        <button type="submit" class="primary" disabled={saving || scopes.length === 0 || (!!selected && !changes.length)}>{selected ? "Save changes" : "Register endpoint"}</button>
+        <button type="submit" class="primary" disabled={saving || scopes.length === 0 || (!!selected && !changes.length)}>{selected ? "Save changes" : "Add endpoint"}</button>
         <button type="button" onclick={back} disabled={saving}>Cancel</button>
       </div>
     </form>
@@ -220,16 +221,21 @@
   <p>Choose which existing APIs and MCP endpoints Nightmoss Identity can issue tokens for.</p>
   <div class="section-heading">
     <h2 tabindex="-1" bind:this={heading}>Registered endpoints</h2>
-    <button class="primary" onclick={edit} disabled={loading}>Register endpoint</button>
+    <button class="primary" onclick={edit} disabled={loading}>Add endpoint</button>
   </div>
   <AsyncPanel {loading} {error} retry={load}>
     {#if resources.length === 0}<p class="empty">No protected resources registered.</p>{/if}
-    <ul class="records">
+    {#if notice}<p role="status">{notice}</p>{/if}
+    <ul class="records endpoints">
       {#each resources as item (item.name)}
         <li>
           <div class="record-content"><strong>{item.name}</strong><small><code>{item.resource}</code></small></div>
           <span class="badge">{sourceLabel[item.source]}</span>
-          <button onclick={() => open(item)} aria-label={'View ' + item.name}>View</button>
+          {#if item.source === "managed"}
+            <button onclick={() => { open(item); edit(); }} aria-label={'Edit registration for ' + item.name}>Edit registration</button>
+          {:else}
+            <button onclick={() => open(item)} aria-label={'View registration for ' + item.name}>View registration</button>
+          {/if}
         </li>
       {/each}
     </ul>

@@ -115,7 +115,7 @@
 
 {#if editor || selected}
   <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Applications"}</button>
-  <h2 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit application" : "Register application") : selected?.name}</h2>
+  <h1 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit application" : "Register application") : selected?.name}</h1>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
   {#if editor}

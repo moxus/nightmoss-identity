@@ -13,7 +13,7 @@
     { id: "overview", label: "Overview", description: "" },
     { id: "people", label: "People", description: "Manage sign-in and account recovery." },
     { id: "applications", label: "Applications", description: "Manage OAuth clients and their redirect URLs." },
-    { id: "resources", label: "Protected resources", description: "Configure token policy for existing APIs and MCP servers." },
+    { id: "resources", label: "Resources", description: "Configure token policy for existing APIs and MCP servers." },
     { id: "service-accounts", label: "Service accounts", description: "Manage machine identities and their OAuth credentials." },
     { id: "audit", label: "Audit", description: "Review administrative activity." },
   ] as const;
@@ -82,10 +82,10 @@
 }}>Skip to content</a>
 
 <header class="masthead">
-  <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"></span>Nightmoss Identity</a>
+  <a class="brand" href="#overview">Nightmoss Identity</a>
   {#if session}
     <div class="session">
-      <span>{session.user.displayName}</span>
+      <small title={session.user.displayName}>{location.host}</small>
       <button onclick={signOut} disabled={signingOut}>Sign out</button>
     </div>
   {/if}
@@ -102,13 +102,14 @@
     <main id="content" tabindex="-1">
       {#if logoutError}<p class="notice error" role="alert">{errorMessage(logoutError)}</p>{/if}
       <div class="page-heading">
-        <h1 tabindex="-1" bind:this={heading}>{section === "overview" ? "Identity administration" : title}</h1>
+        <h1 tabindex="-1" bind:this={heading}>{section === "overview" ? "Identity administration" : section === "resources" ? "Protected resources" : title}</h1>
         {#if section === "overview"}
           <p>Manage access for people, applications, and automated services.</p>
         {/if}
       </div>
 
       {#if section === "overview"}
+        <h2>Manage access</h2>
         <div class="directory">
           {#each sections.slice(1, 5) as entry (entry.id)}
             <a href={'#' + entry.id}>
@@ -118,8 +119,8 @@
             </a>
           {/each}
         </div>
-        <Issuer />
         <Audit {api} compact />
+        <details class="issuer-info"><summary>Issuer details</summary><Issuer /></details>
       {:else if section === "people"}
         <People {api} currentUserId={session.user.id} />
       {:else if section === "applications"}

@@ -162,7 +162,7 @@
 
 {#if editor || selected}
   <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.displayName : "Service accounts"}</button>
-  <h2 tabindex="-1" bind:this={heading}>{editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate client secret" : "Revoke client") : selected?.displayName}</h2>
+  <h1 tabindex="-1" bind:this={heading}>{editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate client secret" : "Revoke client") : selected?.displayName}</h1>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
   {#if editor === "account"}
