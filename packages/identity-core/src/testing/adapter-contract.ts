@@ -109,6 +109,40 @@ export function identityDatabaseAdapterContract(
         assert.equal(second.nextCursor, undefined);
       }));
 
+    it("seeks backward through audit records using occurrence time and ID", () =>
+      withAdapter(async (adapter) => {
+        await adapter.transaction(async (r) => {
+          for (const [suffix, occurredAt] of [
+            ["new_a", "2026-01-01T00:00:02.000Z"],
+            ["old", "2026-01-01T00:00:01.000Z"],
+            ["new_b", "2026-01-01T00:00:02.000Z"],
+          ] as const) {
+            await r.audit.append({
+              id: identityId(`aud_${suffix}`),
+              type: suffix,
+              occurredAt,
+              data: {},
+            });
+          }
+        });
+        const first = await adapter.reads.audit.list({ limit: 1, order: "desc" });
+        assert.deepEqual(first.items.map(({ type }) => type), ["new_b"]);
+        assert.ok(first.nextCursor);
+        await adapter.transaction((r) => r.audit.append({
+          id: identityId("aud_later"),
+          type: "later",
+          occurredAt: "2026-01-01T00:00:03.000Z",
+          data: {},
+        }));
+        const second = await adapter.reads.audit.list({
+          limit: 2,
+          order: "desc",
+          after: first.nextCursor,
+        });
+        assert.deepEqual(second.items.map(({ type }) => type), ["new_a", "old"]);
+        assert.equal(second.nextCursor, undefined);
+      }));
+
     it("enforces user uniqueness and optimistic updates", () =>
       withAdapter(async (adapter) => {
         const value = user();

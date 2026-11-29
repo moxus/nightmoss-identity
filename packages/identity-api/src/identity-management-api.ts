@@ -1,5 +1,5 @@
 import { ApiHttpError, consumePrincipalQuota, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
-import { identityId, type UserId } from "@nightmoss-identity/identity-core";
+import { identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
 import {
   IdentityServiceError,
   MINIMUM_PASSWORD_LENGTH,
@@ -369,7 +369,11 @@ export async function registerIdentityManagementApi(
     );
 
     scope.get<{
-      Querystring: { limit?: string; after?: string };
+      Querystring: {
+        limit?: string;
+        after?: string;
+        order?: AuditPageRequest["order"];
+      };
     }>(
       `${base}/v1/audit`,
       {
@@ -382,6 +386,7 @@ export async function registerIdentityManagementApi(
                 pattern: "^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$",
               },
               after: { type: "string", minLength: 1, maxLength: 2048 },
+              order: { enum: ["asc", "desc"] },
             },
             additionalProperties: false,
           },
@@ -413,6 +418,7 @@ export async function registerIdentityManagementApi(
           ...(request.query.after === undefined
             ? {}
             : { after: request.query.after }),
+          order: request.query.order ?? "asc",
         });
       },
     );

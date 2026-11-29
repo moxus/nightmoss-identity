@@ -153,6 +153,11 @@ export interface PageRequest {
   readonly after?: string;
 }
 
+/** Both audit orderings use occurrence time, then ID, in the same direction. */
+export interface AuditPageRequest extends PageRequest {
+  readonly order?: "asc" | "desc";
+}
+
 export interface Page<T> {
   readonly items: readonly T[];
   readonly nextCursor?: string;

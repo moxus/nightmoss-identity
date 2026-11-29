@@ -8,6 +8,7 @@ import type {
   IdentityRepositories,
 } from "../storage.js";
 import type {
+  AuditPageRequest,
   BrowserSession,
   IdentityAdministratorAssignment,
   IdentityAuditEvent,
@@ -401,6 +402,7 @@ function repositories(state: State): IdentityRepositories {
           page,
           (item) => item.occurredAt,
           (item) => item.id,
+          page.order ?? "asc",
         );
       },
     },
@@ -412,6 +414,7 @@ function paginate<T>(
   page: PageRequest,
   at: (value: T) => string,
   id: (value: T) => string,
+  order?: AuditPageRequest["order"],
 ): Page<T> {
   if (!Number.isSafeInteger(page.limit) || page.limit < 1 || page.limit > 200)
     throw new RangeError("Page limit must be 1-200");
@@ -422,13 +425,18 @@ function paginate<T>(
           at: string;
           id: string;
         });
-  const sorted = [...values]
-    .sort((a, b) => at(a).localeCompare(at(b)) || id(a).localeCompare(id(b)))
-    .filter(
-      (value) =>
-        after === undefined ||
-        at(value) > after.at ||
-        (at(value) === after.at && id(value) > after.id),
+  const direction = order === "desc" ? -1 : 1;
+  const compare = (a: string, b: string) => (a === b ? 0 : a < b ? -1 : 1);
+  const compareForSort = order === undefined
+    ? (a: string, b: string) => a.localeCompare(b)
+    : compare;
+  const sorted = values
+    .filter((value) =>
+      after === undefined ||
+      direction * (compare(at(value), after.at) || compare(id(value), after.id)) > 0,
+    )
+    .sort((a, b) =>
+      direction * (compareForSort(at(a), at(b)) || compareForSort(id(a), id(b))),
     );
   const items = sorted.slice(0, page.limit).map(clone);
   const last = items.at(-1);

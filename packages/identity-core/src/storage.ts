@@ -1,4 +1,5 @@
 import type {
+  AuditPageRequest,
   BrowserSession,
   IdentityAdministratorAssignment,
   IdentityAuditEvent,
@@ -110,7 +111,7 @@ export interface OAuthArtifactRepository {
 
 export interface IdentityAuditRepository {
   append(value: IdentityAuditEvent): Promise<IdentityAuditEvent>;
-  list(page: PageRequest): Promise<Page<IdentityAuditEvent>>;
+  list(page: AuditPageRequest): Promise<Page<IdentityAuditEvent>>;
 }
 
 export interface IdentityRepositories {

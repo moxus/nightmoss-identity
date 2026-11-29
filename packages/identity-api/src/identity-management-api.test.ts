@@ -144,6 +144,23 @@ test("enforces bearer scope plus current administrator assignment and protects o
   );
   assert.equal(audit.body.includes(client.clientSecret), false);
 
+  const latest = await app.inject({
+    method: "GET",
+    url: "/identity/v1/audit?limit=1&order=desc",
+    headers: { authorization: "Bearer admin-read" },
+  });
+  assert.equal(latest.statusCode, 200, latest.body);
+  assert.equal(latest.json().items[0].type, "identity.confidential-client.created");
+  const cursor = latest.json().nextCursor;
+  assert.ok(cursor);
+  const earlier = await app.inject({
+    method: "GET",
+    url: `/identity/v1/audit?limit=1&order=desc&after=${encodeURIComponent(cursor)}`,
+    headers: { authorization: "Bearer admin-read" },
+  });
+  assert.equal(earlier.statusCode, 200, earlier.body);
+  assert.equal(earlier.json().items[0].type, "identity.service-account.created");
+
   const created = await app.inject({
     method: "POST",
     url: "/identity/v1/users",

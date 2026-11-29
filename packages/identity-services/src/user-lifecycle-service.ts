@@ -4,6 +4,7 @@ import {
   IdentityConflictError,
   identityId,
   isActiveIdentityAdministratorAssignment,
+  type AuditPageRequest,
   type IdentityAuditEvent,
   type IdentityDatabaseAdapter,
   type IdentityRepositories,
@@ -180,7 +181,7 @@ export class IdentityUserLifecycleService {
 
   public async listAuditEvents(
     actorId: UserId,
-    page: PageRequest,
+    page: AuditPageRequest,
   ): Promise<Page<IdentityAuditEvent>> {
     return this.#transaction(async (repositories) => {
       await this.#requireAdministrator(repositories, actorId);

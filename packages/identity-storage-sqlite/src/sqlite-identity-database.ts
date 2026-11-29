@@ -292,7 +292,9 @@ function repositories(execute: Exec): IdentityRepositories {
       append: (v) =>
         execute((db) => insert(db, "identity_audit", v.id, v, v.occurredAt)),
       list: (p) =>
-        execute((db) => list<IdentityAuditEvent>(db, "identity_audit", p)),
+        execute((db) =>
+          list<IdentityAuditEvent>(db, "identity_audit", p, p.order === "desc"),
+        ),
     },
   };
 }
@@ -566,7 +568,12 @@ function findArtifactIndex(
     .get(...args);
   return r === undefined ? null : parse<OAuthArtifact>(String(r.json));
 }
-function list<T>(db: DatabaseSync, t: string, p: PageRequest): Page<T> {
+function list<T>(
+  db: DatabaseSync,
+  t: string,
+  p: PageRequest,
+  newestFirst = false,
+): Page<T> {
   if (p.limit < 1 || p.limit > 200) throw new RangeError("limit");
   const a =
     p.after === undefined
@@ -574,17 +581,19 @@ function list<T>(db: DatabaseSync, t: string, p: PageRequest): Page<T> {
       : parse<{ at: string; id: string }>(
           Buffer.from(p.after, "base64url").toString(),
         );
+  const direction = newestFirst ? "DESC" : "ASC";
+  const comparison = newestFirst ? "<" : ">";
+  const seek = a ? `AND (created_at,id) ${comparison} (?,?)` : "";
   const rows = db
     .prepare(
-      `SELECT id,created_at,json FROM ${t} WHERE created_at IS NOT NULL AND (? IS NULL OR created_at>? OR(created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?`,
+      `SELECT id,created_at,json FROM ${t} WHERE created_at IS NOT NULL ${seek}
+       ORDER BY created_at ${direction},id ${direction} LIMIT ?`,
     )
-    .all(
-      a?.at ?? null,
-      a?.at ?? null,
-      a?.at ?? null,
-      a?.id ?? null,
-      p.limit + 1,
-    ) as { id: string; created_at: string; json: string }[];
+    .all(...(a ? [a.at, a.id, p.limit + 1] : [p.limit + 1])) as {
+      id: string;
+      created_at: string;
+      json: string;
+    }[];
   const visible = rows.slice(0, p.limit);
   const items = visible.map((r) => parse<T>(r.json));
   const last = visible.at(-1);

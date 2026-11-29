@@ -17,7 +17,7 @@
     error = undefined;
     paginationError = undefined;
     try {
-      const query = new URLSearchParams({ limit: compact ? "4" : "30" });
+      const query = new URLSearchParams({ limit: compact ? "4" : "30", order: "desc" });
       if (append && nextCursor) query.set("after", nextCursor);
       const page = await api<Page<AuditEvent>>(`audit?${query}`);
       events = append ? [...events, ...page.items] : page.items;

@@ -368,7 +368,15 @@ function repos(
     },
     audit: {
       append: (v) => insert(context.collection("audit"), v.id, v, session),
-      list: (p) => list(context.collection("audit"), p, session, "occurredAt"),
+      list: (p) =>
+        list<IdentityAuditEvent>(
+          context.collection("audit"),
+          p,
+          session,
+          "occurredAt",
+          {},
+          p.order === "desc" ? -1 : 1,
+        ),
     },
   };
 }
@@ -541,6 +549,7 @@ async function list<T>(
   s?: ClientSession,
   atField = "createdAt",
   baseFilter: Document = {},
+  direction: 1 | -1 = 1,
 ): Promise<Page<T>> {
   if (p.limit < 1 || p.limit > 200) throw new RangeError("limit");
   const after = p.after
@@ -549,11 +558,12 @@ async function list<T>(
         id: string;
       })
     : undefined;
+  const comparison = direction === -1 ? "$lt" : "$gt";
   const seek: Document = after
     ? {
         $or: [
-          { [atField]: { $gt: after.at } },
-          { [atField]: after.at, _id: { $gt: after.id } },
+          { [atField]: { [comparison]: after.at } },
+          { [atField]: after.at, _id: { [comparison]: after.id } },
         ],
       }
     : {};
@@ -565,7 +575,7 @@ async function list<T>(
         : { $and: [baseFilter, seek] };
   const documents = await c
     .find(filter, opts(s))
-    .sort({ [atField]: 1, _id: 1 })
+    .sort({ [atField]: direction, _id: direction })
     .limit(p.limit + 1)
     .toArray();
   const visible = documents.slice(0, p.limit);
