@@ -6,6 +6,7 @@
   interface Metadata {
     issuer: string;
     registration_endpoint?: string;
+    client_id_metadata_document_supported?: boolean;
   }
 
   interface KeySet {
@@ -47,6 +48,7 @@
       <dl class="details">
         <dt>Issuer URL</dt><dd><code>{metadata.issuer}</code></dd>
         <dt>Dynamic client registration</dt><dd>{metadata.registration_endpoint ? "Advertised" : "Unavailable"}</dd>
+        <dt>Client metadata documents</dt><dd>{metadata.client_id_metadata_document_supported ? "Advertised" : "Unavailable"}</dd>
         <dt>Public signing key IDs</dt>
         <dd>{#each keyIds as keyId}<div><code>{keyId}</code></div>{:else}No key IDs published{/each}</dd>
       </dl>

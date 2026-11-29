@@ -23,6 +23,28 @@
   let heading: HTMLHeadingElement | undefined = $state();
   let scopeInput: HTMLInputElement | undefined = $state();
 
+  // Compare the staged form with the saved resource before sending a PATCH.
+  const changes = $derived.by(() => {
+    if (!selected) return [];
+    const lines: string[] = [];
+    if (url.trim() !== selected.resource) lines.push("Change the resource URL to " + url.trim());
+    if ((audience.trim() || url.trim()) !== selected.audience)
+      lines.push("Change the token audience to " + (audience.trim() || url.trim()));
+    for (const name of new Set([...selected.scopes, ...scopes.map((row) => row.name)])) {
+      const row = scopes.find((item) => item.name === name);
+      if (!row) {
+        lines.push("Remove scope " + name);
+        continue;
+      }
+      if (!selected.scopes.includes(name)) lines.push("Add scope " + name);
+      if (row.dynamic !== selected.dynamicClientScopes.includes(name))
+        lines.push((row.dynamic ? "Allow" : "Stop allowing") + " self-registered clients to request " + name);
+      if (row.machine !== selected.serviceAccountScopes.includes(name))
+        lines.push((row.machine ? "Allow" : "Stop allowing") + " service accounts to request " + name);
+    }
+    return lines;
+  });
+
   async function focusHeading() {
     await tick();
     heading?.focus();
@@ -164,8 +186,14 @@
         </div>
         {#if scopeError}<p role="alert">{scopeError}</p>{/if}
       </fieldset>
+      {#if selected && changes.length}
+        <section aria-label="Pending changes" class="notice">
+          <h3>Pending changes</h3>
+          <ul>{#each changes as change}<li>{change}</li>{/each}</ul>
+        </section>
+      {/if}
       <div class="actions">
-        <button type="submit" class="primary" disabled={saving || scopes.length === 0}>{selected ? "Save changes" : "Register endpoint"}</button>
+        <button type="submit" class="primary" disabled={saving || scopes.length === 0 || (!!selected && !changes.length)}>{selected ? "Save changes" : "Register endpoint"}</button>
         <button type="button" onclick={back} disabled={saving}>Cancel</button>
       </div>
     </form>
