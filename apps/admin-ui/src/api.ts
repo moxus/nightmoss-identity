@@ -1,0 +1,140 @@
+export interface User {
+  id: string;
+  login: string;
+  displayName: string;
+  status: "pending-setup" | "active" | "disabled";
+  kind: "human" | "service";
+  version: number;
+}
+
+export interface Session {
+  user: { id: string; displayName: string };
+  csrfToken: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  nextCursor?: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  type: string;
+  actorId?: string;
+  subjectId?: string;
+  occurredAt: string;
+  data: Record<string, unknown>;
+}
+
+export interface IssuedCredential {
+  user: User;
+  credential: string;
+  purpose: "setup" | "recovery";
+  expiresAt: string;
+}
+
+export interface Client {
+  clientId: string;
+  clientName: string;
+  resource: string;
+  scopes: string[];
+}
+
+export interface IssuedClient {
+  clientId: string;
+  clientSecret: string;
+  resource: string;
+  scopes: string[];
+}
+
+export interface RequestOptions {
+  method?: "POST" | "PATCH" | "PUT" | "DELETE";
+  body?: object;
+  version?: number;
+}
+
+export type AdminRequest = <T>(path: string, options?: RequestOptions) => Promise<T>;
+
+export class RequestError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function request<T>(path: string, options?: RequestOptions, csrfToken?: string): Promise<T> {
+  const headers = new Headers({ Accept: "application/json" });
+  if (options?.body !== undefined) headers.set("Content-Type", "application/json");
+  if (options?.version !== undefined) headers.set("If-Match", `"${options.version}"`);
+  if (options?.method && csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    cache: "no-store",
+    headers,
+    ...(options?.method ? { method: options.method } : {}),
+    ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  });
+  if (!response.ok) {
+    const problem = await response.json().catch(() => undefined);
+    const detail = typeof problem?.detail === "string" ? problem.detail : undefined;
+    const fallback = detail ? `${detail.charAt(0).toUpperCase()}${detail.slice(1)}` : `Request failed (HTTP ${response.status}).`;
+    const message = response.status === 409 || response.status === 412
+      ? `${fallback} Refresh the list before retrying if another administrator changed this record.`
+      : fallback;
+    throw new RequestError(response.status, message);
+  }
+  return response.status === 204 ? undefined as T : response.json() as Promise<T>;
+}
+
+export const segment = encodeURIComponent;
+export const formatDate = (value: string): string =>
+  new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+export const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : "The request could not be completed.";
+
+export async function allPages<T>(api: AdminRequest, path: string): Promise<T[]> {
+  const items: T[] = [];
+  let after: string | undefined;
+  do {
+    const params = new URLSearchParams({ limit: "200" });
+    if (after) params.set("after", after);
+    const page = await api<Page<T>>(`${path}?${params}`);
+    items.push(...page.items);
+    after = page.nextCursor;
+  } while (after);
+  return items;
+}
+
+export interface Resource {
+  name: string;
+  resource: string;
+  audience: string;
+  scopes: string[];
+  serviceAccountScopes: string[];
+  dynamicClientScopes: string[];
+  source: "configured" | "managed" | "builtin";
+  version?: number;
+}
+
+export interface Application {
+  clientId: string;
+  name: string;
+  applicationType: "web" | "native";
+  redirectUris: string[];
+  postLogoutRedirectUris: string[];
+  confidential: boolean;
+  source: Resource["source"] | "self-registered";
+  version?: number;
+}
+
+export const sourceLabel = {
+  configured: "Deployment configuration",
+  managed: "Managed",
+  builtin: "Built in",
+  "self-registered": "Self-registered",
+};
+
+export const statusLabel = {
+  active: "Active",
+  "pending-setup": "Pending setup",
+  disabled: "Disabled",
+};

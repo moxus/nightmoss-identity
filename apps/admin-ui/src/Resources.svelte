@@ -1,0 +1,209 @@
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import AsyncPanel from "./AsyncPanel.svelte";
+  import { errorMessage, segment, sourceLabel, type AdminRequest, type Page, type Resource } from "./api";
+
+  const idPattern = String.raw`[a-z][a-z0-9\-]{0,62}`;
+
+  let { api }: { api: AdminRequest } = $props();
+  let resources: Resource[] = $state([]);
+  let selected: Resource | undefined = $state();
+  let editor = $state(false);
+  let loading = $state(true);
+  let error: unknown = $state();
+  let saving = $state(false);
+  let saveError: unknown = $state();
+  let notice = $state("");
+  let name = $state("");
+  let url = $state("");
+  let audience = $state("");
+  let newScope = $state("");
+  let scopeError = $state("");
+  let scopes: { name: string; dynamic: boolean; machine: boolean }[] = $state([]);
+  let heading: HTMLHeadingElement | undefined = $state();
+  let scopeInput: HTMLInputElement | undefined = $state();
+
+  async function focusHeading() {
+    await tick();
+    heading?.focus();
+  }
+
+  async function load() {
+    loading = true;
+    error = undefined;
+    try {
+      resources = (await api<Page<Resource>>("resources")).items;
+    } catch (reason) {
+      error = reason;
+    } finally {
+      loading = false;
+    }
+  }
+
+  function open(resource: Resource) {
+    selected = resource;
+    notice = "";
+    void focusHeading();
+  }
+
+  function edit() {
+    name = selected?.name ?? "";
+    url = selected?.resource ?? "";
+    audience = selected?.audience ?? "";
+    scopes = selected?.scopes.map((scope) => ({
+      name: scope,
+      dynamic: selected?.dynamicClientScopes.includes(scope) ?? false,
+      machine: selected?.serviceAccountScopes.includes(scope) ?? false,
+    })) ?? [];
+    newScope = "";
+    scopeError = "";
+    saveError = undefined;
+    notice = "";
+    editor = true;
+    void focusHeading();
+  }
+
+  function back() {
+    if (!editor) selected = undefined;
+    editor = false;
+    notice = "";
+    saveError = undefined;
+    void focusHeading();
+  }
+
+  function addScope() {
+    const scope = newScope.trim();
+    if (!/^[\x21\x23-\x5B\x5D-\x7E]{1,128}$/.test(scope) || ["openid", "profile", "email", "offline_access"].includes(scope) || scopes.some((row) => row.name === scope)) {
+      scopeError = "Enter a unique, non-reserved OAuth scope without spaces.";
+      scopeInput?.focus();
+      return;
+    }
+    scopes = [...scopes, { name: scope, dynamic: false, machine: false }];
+    newScope = "";
+    scopeError = "";
+    scopeInput?.focus();
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (newScope.trim()) {
+      scopeError = "Add the new scope or clear the field before saving.";
+      scopeInput?.focus();
+      return;
+    }
+    saving = true;
+    saveError = undefined;
+    const body = {
+      resource: url.trim(),
+      audience: audience.trim() || url.trim(),
+      scopes: scopes.map((row) => row.name),
+      dynamicClientScopes: scopes.filter((row) => row.dynamic).map((row) => row.name),
+      serviceAccountScopes: scopes.filter((row) => row.machine).map((row) => row.name),
+    };
+    try {
+      const previous = selected;
+      const saved = previous
+        ? await api<Resource>(`resources/${segment(previous.name)}`, { method: "PATCH", body: { ...body, version: previous.version } })
+        : await api<Resource>("resources", { method: "POST", body: { ...body, name: name.trim() } });
+      resources = previous
+        ? resources.map((item) => item.name === saved.name ? saved : item)
+        : [...resources, saved];
+      selected = saved;
+      editor = false;
+      notice = previous ? "Resource policy updated." : "Endpoint registered.";
+      void focusHeading();
+    } catch (reason) {
+      saveError = reason;
+    } finally {
+      saving = false;
+    }
+  }
+
+  onMount(() => { void load(); });
+</script>
+
+{#if editor || selected}
+  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Protected resources"}</button>
+  <h2 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit resource policy" : "Register an endpoint") : selected?.name}</h2>
+  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
+  {#if editor}
+    <p>Register or update an existing API or MCP endpoint. The endpoint must already be hosted and reachable.</p>
+    <form class="editor" onsubmit={save}>
+      <fieldset>
+        <legend>Endpoint details</legend>
+        <label>Resource URL <input type="url" required placeholder="https://api.example.com/mcp" bind:value={url} /></label>
+        <div class="fields">
+          <label>Registration name <input required pattern={idPattern} readonly={!!selected} bind:value={name} /></label>
+          <label>Token audience <input placeholder="Defaults to resource URL" bind:value={audience} /></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Scope permissions</legend>
+        <p>Choose which scopes each client type can request.</p>
+        {#if scopes.length > 0}
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th scope="col">Scope</th><th scope="col">Self-registered clients</th><th scope="col">Service accounts</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+              <tbody>
+                {#each scopes as scope (scope.name)}
+                  <tr>
+                    <th scope="row"><code>{scope.name}</code></th>
+                    <td><input type="checkbox" aria-label={'Self-registered clients may request ' + scope.name} bind:checked={scope.dynamic} /></td>
+                    <td><input type="checkbox" aria-label={'Service accounts may request ' + scope.name} bind:checked={scope.machine} /></td>
+                    <td><button type="button" onclick={() => { scopes = scopes.filter((item) => item.name !== scope.name); scopeInput?.focus(); }} aria-label={'Remove ' + scope.name}>Remove</button></td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {:else}<p class="empty">Add at least one scope.</p>{/if}
+        <div class="scope-add">
+          <label>New scope <input placeholder="records:read" maxlength="128" bind:this={scopeInput} bind:value={newScope} onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); addScope(); } }} /></label>
+          <button type="button" onclick={addScope}>Add scope</button>
+        </div>
+        {#if scopeError}<p role="alert">{scopeError}</p>{/if}
+      </fieldset>
+      <div class="actions">
+        <button type="submit" class="primary" disabled={saving || scopes.length === 0}>{selected ? "Save changes" : "Register endpoint"}</button>
+        <button type="button" onclick={back} disabled={saving}>Cancel</button>
+      </div>
+    </form>
+  {:else if selected}
+    <dl class="details">
+      <dt>Resource URL</dt><dd><code>{selected.resource}</code></dd>
+      <dt>Audience</dt><dd><code>{selected.audience}</code></dd>
+      <dt>Source</dt><dd>{sourceLabel[selected.source]}</dd>
+    </dl>
+    <h3>Scope permissions</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th scope="col">Scope</th><th scope="col">Self-registered clients</th><th scope="col">Service accounts</th></tr></thead>
+        <tbody>
+          {#each selected.scopes as scope (scope)}
+            <tr><th scope="row"><code>{scope}</code></th><td>{selected.dynamicClientScopes.includes(scope) ? "Allowed" : "—"}</td><td>{selected.serviceAccountScopes.includes(scope) ? "Allowed" : "—"}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+    {#if selected.source === "managed"}<button class="primary more" onclick={edit}>Edit policy</button>{/if}
+  {/if}
+{:else}
+  <p>Choose which existing APIs and MCP endpoints Nightmoss Identity can issue tokens for.</p>
+  <div class="section-heading">
+    <h2 tabindex="-1" bind:this={heading}>Registered endpoints</h2>
+    <button class="primary" onclick={edit} disabled={loading}>Register endpoint</button>
+  </div>
+  <AsyncPanel {loading} {error} retry={load}>
+    {#if resources.length === 0}<p class="empty">No protected resources registered.</p>{/if}
+    <ul class="records">
+      {#each resources as item (item.name)}
+        <li>
+          <div class="record-content"><strong>{item.name}</strong><small><code>{item.resource}</code></small></div>
+          <span class="badge">{sourceLabel[item.source]}</span>
+          <button onclick={() => open(item)} aria-label={'View ' + item.name}>View</button>
+        </li>
+      {/each}
+    </ul>
+  </AsyncPanel>
+{/if}
