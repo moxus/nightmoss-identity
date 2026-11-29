@@ -37,8 +37,8 @@
   one instance per data directory.
 - **`idctl` trusts the filesystem.** Protect the data directory like a root
   credential, and back it up including `keys/`.
-- **No administration web interface** and no self-service password reset by
-  e-mail; an administrator issues recovery credentials.
+- **Account recovery.** An administrator issues a one-time recovery credential
+  and gives it to the person through a separate channel.
 
 ## Reporting a vulnerability
 

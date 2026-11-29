@@ -120,20 +120,6 @@ const run = async (argv: readonly string[]): Promise<void> => {
   }
 
   const config = loadConfig();
-  if (command === "resources") {
-    print(
-      config.resources.map((resource) => ({
-        name: resource.name,
-        resource: resource.resource,
-        audience: resource.audience,
-        scopes: resource.scopes,
-        serviceAccountScopes: resource.serviceAccountScopes,
-        dynamicClientScopes: resource.dynamicClientScopes,
-      })),
-    );
-    return;
-  }
-
   const directory = await openDirectory(config);
   try {
     await execute(command, directory, flag, flags);
@@ -172,6 +158,18 @@ const execute = async (
   };
 
   switch (command) {
+    case "resources": {
+      const { items } = await directory.registry.listResources();
+      print(items.filter((item) => item.source !== "builtin").map((item) => ({
+        name: item.name,
+        resource: item.resource,
+        audience: item.audience,
+        scopes: item.scopes,
+        serviceAccountScopes: item.serviceAccountScopes,
+        dynamicClientScopes: item.dynamicClientScopes,
+      })));
+      return;
+    }
     case "bootstrap-admin": {
       const login = flag("login");
       const displayName = flag("name");

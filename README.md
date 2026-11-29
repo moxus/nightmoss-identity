@@ -16,10 +16,10 @@ standalone server that any application can use.
 | Service-to-service calls | Service accounts with `client_credentials` clients, limited to one resource and an explicit scope list; rotate and revoke at any time |
 | Agents and MCP servers | Optional Dynamic Client Registration and Client ID Metadata Documents, restricted to scopes you allow |
 | Account security | Argon2id passwords (12+ characters), optional or mandatory TOTP second factor, per-account sign-in throttling, rotating refresh tokens with reuse detection |
+| Admin console | Browser-based management of people, applications, protected resources, service accounts and audit history at `<issuer>/admin/` |
 | Operations | Signing-key rotation, audit log, health endpoints, offline admin tool (`idctl`) |
 
-Not included: an administration web interface (use `idctl` or the Management
-API), social/upstream login, SAML, LDAP, and e-mail delivery. See
+For the limits on upstream login, account recovery and authorization, see
 [docs/security.md](docs/security.md) for the limits that matter.
 
 ## Quick start
@@ -69,6 +69,7 @@ docker run --rm -p 8080:8080 -v identity-data:/data \
 
 | Path | Purpose |
 | --- | --- |
+| `apps/admin-ui` | Svelte and TypeScript administration console |
 | `apps/server` | The server (`nightmoss-identity`) and the offline admin tool (`idctl`) |
 | `packages/identity-oidc` | OpenID Provider built on `oidc-provider` |
 | `packages/identity-services` | Accounts, passwords, second factor, service accounts |
