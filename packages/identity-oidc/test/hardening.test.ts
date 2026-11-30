@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { withHashedTokenIds } from "../src/secrets.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
   createIdentityOidcRuntime,
@@ -60,9 +61,10 @@ const start = async (
   t: { after(fn: () => unknown): void },
   artifacts: OidcArtifactStore,
   extra: Partial<IdentityOidcOptions> = {},
+  directory: IdentityAccountDirectory = accounts,
 ): Promise<FastifyInstance> => {
   const app = Fastify({ logger: false });
-  await createIdentityOidcRuntime(accounts, artifacts, options(extra)).registerHttp(
+  await createIdentityOidcRuntime(directory, artifacts, options(extra)).registerHttp(
     app,
   );
   t.after(() => app.close());
@@ -343,6 +345,11 @@ test("self-registered clients only reach resources and scopes that opted in", as
   assert.equal(registered.statusCode, 201, registered.body);
   const clientId = String(registered.json().client_id);
 
+  const emailRequest = await app.inject({ url: authorizationUrl({
+    client_id: clientId, redirect_uri: "https://client.example/callback", scope: "openid email",
+  }) });
+  assert.equal(new URL(String(emailRequest.headers.location), ISSUER).searchParams.get("error"), "invalid_scope");
+
   // The management resource never opted in: the request ends before login.
   const management = await app.inject({
     method: "GET",
@@ -551,7 +558,7 @@ test("bearer credentials and client secrets are stored only as digests", async (
   assert.equal(wrong.statusCode, 401, wrong.body);
 });
 
-test("tokens stored before hashing keep working and are rewritten", async (t) => {
+test("legacy refresh tokens rotate in place and successors use hashed storage", async (t) => {
   const artifacts = new InMemoryOidcArtifactStore();
   const app = await start(t, artifacts);
   const registered = await register(app, {
@@ -600,7 +607,22 @@ test("tokens stored before hashing keep working and are rewritten", async (t) =>
     }).toString(),
   });
   assert.equal(refreshed.statusCode, 200, refreshed.body);
-  assert.equal(await artifacts.find("RefreshToken", refreshToken), null);
+  assert.equal(typeof (await artifacts.find("RefreshToken", refreshToken))?.payload.consumed, "number");
+  assert.equal(await artifacts.find("RefreshToken", digest), null);
+  assert.equal(await artifacts.find("RefreshToken", refreshed.json().refresh_token), null);
+});
+
+test("ambiguous legacy token rows are unavailable", async () => {
+  const store = new InMemoryOidcArtifactStore();
+  const tokens = withHashedTokenIds(store);
+  const model = "AuthorizationCode";
+  const id = "legacy-code";
+  await tokens.upsert({ model, id, payload: { jti: id } });
+  await store.upsert({ model, id, payload: { jti: id, consumed: 100 } });
+  assert.equal(await tokens.find(model, id), null);
+  assert.equal(await tokens.consume(model, id, new Date()), false);
+  await tokens.destroy(model, id);
+  assert.equal(await tokens.find(model, id), null);
 });
 
 test("client metadata documents can be switched off, are size-bounded and failures are cached", async (t) => {
@@ -733,10 +755,17 @@ const beginAuthorization = async (app: FastifyInstance) => {
 };
 
 test("repeated failures throttle an account except in a browser that signed in before", async (t) => {
+  let version = 0;
   const events: IdentityOidcAuditEvent[] = [];
   const app = await start(t, new InMemoryOidcArtifactStore(), {
     loginFailureLimit: 3,
     audit: (event) => events.push(event),
+  }, {
+    authenticatePassword: accounts.authenticatePassword,
+    findAccountById: async (id) => {
+      const account = await accounts.findAccountById(id);
+      return account && { ...account, login: "admin@example.test", authenticationVersion: version };
+    },
   });
   // The address limiter is not what is under test here.
   const attempt = async (
@@ -770,11 +799,16 @@ test("repeated failures throttle an account except in a browser that signed in b
   again.cookies.take(
     `nightmoss_known_device=${/nightmoss_known_device=([^;]+)/u.exec(owner.cookies.header())?.[1]}`,
   );
+  version++;
+  const afterReset = await attempt(again.cookies, again.loginUrl, "correct-password");
+  assert.equal(afterReset.statusCode, 429);
+  version--;
   const ownerAgain = await attempt(again.cookies, again.loginUrl, "correct-password");
   assert.equal(ownerAgain.statusCode, 303, ownerAgain.body);
 });
 
 test("an enrolled second factor is required and can be set up during login", async (t) => {
+  let authenticationVersion = 0;
   const enrolled = new Set<string>();
   const pending = new Set<string>();
   const events: IdentityOidcAuditEvent[] = [];
@@ -794,6 +828,15 @@ test("an enrolled second factor is required and can be set up during login", asy
       verify: async (accountId, code) =>
         enrolled.has(accountId) && code === "222222",
     },
+  }, {
+    authenticatePassword: async (login, password) => {
+      const account = await accounts.authenticatePassword(login, password);
+      return account && { ...account, authenticationVersion };
+    },
+    findAccountById: async (id) => {
+      const account = await accounts.findAccountById(id);
+      return account && { ...account, authenticationVersion };
+    },
   });
   const post = (cookies: ReturnType<typeof jar>, url: string, html: string, fields: Record<string, string>) =>
     app.inject({
@@ -810,10 +853,23 @@ test("an enrolled second factor is required and can be set up during login", asy
       }).toString(),
     });
 
-  // Opting in on the login page leads through enrolment and recovery codes.
+  const expired = await beginAuthorization(app);
+  const oldPassword = await signIn(app, expired.cookies, expired.loginUrl, {});
+  authenticationVersion++;
+  const stale = await post(expired.cookies, `${expired.loginUrl}/second-factor/choice`, oldPassword.response.body, { choice: "continue" });
+  assert.equal(stale.statusCode, 400, stale.body);
+
+  const normal = await beginAuthorization(app);
+  const prompt = await signIn(app, normal.cookies, normal.loginUrl, {});
+  assert.doesNotMatch(prompt.page.body, /name="enroll"|Set up two-step verification/u);
+  assert.match(prompt.response.body, /admin@example.test/u);
+  const continued = await post(normal.cookies, `${normal.loginUrl}/second-factor/choice`, prompt.response.body, { choice: "continue" });
+  assert.equal(continued.statusCode, 303, continued.body);
+  assert.equal(pending.size, 0);
+
   const first = await beginAuthorization(app);
-  const opted = await signIn(app, first.cookies, first.loginUrl, { enroll: "on" });
-  assert.match(opted.page.body, /name="enroll"/u);
+  const firstPassword = await signIn(app, first.cookies, first.loginUrl, {});
+  const opted = { response: await post(first.cookies, `${first.loginUrl}/second-factor/choice`, firstPassword.response.body, { choice: "enroll" }) };
   assert.equal(opted.response.statusCode, 200, opted.response.body);
   assert.match(opted.response.body, /JBSW Y3DP EHPK 3PXP/u);
   const wrongSetup = await post(first.cookies, `${first.loginUrl}/second-factor/enroll`, opted.response.body, { code: "000000" });
@@ -833,6 +889,8 @@ test("an enrolled second factor is required and can be set up during login", asy
   assert.equal(password.response.statusCode, 200, password.response.body);
   assert.match(password.response.body, /Two-step verification/u);
   assert.equal(password.response.headers.location, undefined);
+  const cannotSkip = await post(second.cookies, `${second.loginUrl}/second-factor/choice`, password.response.body, { choice: "continue" });
+  assert.equal(cannotSkip.statusCode, 400);
   // A ticket from another interaction is useless here.
   const foreign = await post(second.cookies, `${second.loginUrl}/second-factor`, opted.response.body, { code: "222222" });
   assert.notEqual(foreign.statusCode, 303);
@@ -889,7 +947,10 @@ test("access tokens carry the account's authentication version", async (t) => {
   const app = Fastify({ logger: false });
   await createIdentityOidcRuntime(
     {
-      authenticatePassword: accounts.authenticatePassword,
+      authenticatePassword: async (login, password) => {
+        const account = await accounts.authenticatePassword(login, password);
+        return account && { ...account, authenticationVersion: 7 };
+      },
       findAccountById: async (id) => {
         const account = await accounts.findAccountById(id);
         return account === null ? null : { ...account, authenticationVersion: 7 };

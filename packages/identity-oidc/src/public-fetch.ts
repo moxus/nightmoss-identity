@@ -24,22 +24,26 @@ for (const [network, prefix] of [
   ["224.0.0.0", 3],
 ] as const)
   blocked.addSubnet(network, prefix, "ipv4");
+const blockedV6 = new BlockList();
 for (const [network, prefix] of [
-  ["::", 127],
+  ["::", 96],
+  ["::ffff:0:0", 96],
+  ["100::", 64],
+  ["64:ff9b:1::", 48],
+  ["2001::", 32],
+  ["2002::", 16],
   ["64:ff9b::", 96],
   ["2001:db8::", 32],
   ["fc00::", 7],
   ["fe80::", 10],
   ["ff00::", 8],
 ] as const)
-  blocked.addSubnet(network, prefix, "ipv6");
+  blockedV6.addSubnet(network, prefix, "ipv6");
 
 export const isPublicAddress = (address: string): boolean => {
   const family = isIP(address);
   if (family === 0) return false;
-  // IPv4-mapped IPv6 has no legitimate use here and would bypass IPv4 rules.
-  if (family === 6 && /^(?:0*:)*:?ffff:/iu.test(address)) return false;
-  return !blocked.check(address, family === 4 ? "ipv4" : "ipv6");
+  return family === 4 ? !blocked.check(address, "ipv4") : !blockedV6.check(address, "ipv6");
 };
 
 /**
@@ -145,18 +149,22 @@ export const createPublicHttpsFetch = (
           });
           incoming.on("error", reject);
           incoming.on("end", () => {
-            const responseHeaders = new Headers();
-            for (const [name, value] of Object.entries(incoming.headers))
-              if (typeof value === "string") responseHeaders.set(name, value);
-            responseHeaders.delete("content-encoding");
-            responseHeaders.delete("content-length");
-            responseHeaders.delete("transfer-encoding");
-            resolve(
-              new Response(
-                status === 204 || status === 304 ? null : Buffer.concat(chunks),
-                { status, headers: responseHeaders },
-              ),
-            );
+            try {
+              const responseHeaders = new Headers();
+              for (const [name, value] of Object.entries(incoming.headers))
+                if (typeof value === "string") responseHeaders.set(name, value);
+              responseHeaders.delete("content-encoding");
+              responseHeaders.delete("content-length");
+              responseHeaders.delete("transfer-encoding");
+              resolve(
+                new Response(
+                  status === 205 || status === 204 || status === 304 ? null : Buffer.concat(chunks),
+                  { status, headers: responseHeaders },
+                ),
+              );
+            } catch (error) {
+              reject(error);
+            }
           });
         },
       );

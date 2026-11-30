@@ -361,14 +361,12 @@ export function identityDatabaseAdapterContract(
           )?.id,
           artifact.id,
         );
-        const consumed = await adapter.transaction((r) =>
-          r.oauthArtifacts.consume(
-            artifact.model,
-            artifact.id,
-            "2026-01-01T00:01:00.000Z",
-          ),
+        const consume = () => adapter.transaction((r) =>
+          r.oauthArtifacts.consume(artifact.model, artifact.id, "2026-01-01T00:01:00.000Z"),
         );
-        assert.ok(consumed?.consumedAt);
+        const consumers = await Promise.all([consume(), consume()]);
+        assert.equal(consumers.filter((record) => record?.consumedAt).length, 1);
+        assert.equal(consumers.filter((record) => record === null).length, 1);
         await adapter.transaction((r) =>
           r.oauthArtifacts.upsert({
             ...artifact,

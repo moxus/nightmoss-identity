@@ -23,7 +23,7 @@ Both are read once at start; restart the server after a change.
 | `IDENTITY_NATIVE_REDIRECT_SCHEMES` | `cursor,vscode` | Private URI schemes self-registered native clients may redirect to. |
 | `IDENTITY_ACCESS_TOKEN_TTL_SECONDS` | `600` | Lifetime of access tokens. |
 | `IDENTITY_REFRESH_TOKEN_TTL_SECONDS` | `1209600` | Lifetime of refresh tokens (14 days). |
-| `IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS` | `30` | Window in which a just-rotated refresh token may be retried. |
+| `IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS` | `0` | Deprecated. Older valid values are accepted for configuration compatibility. Reusing a rotated refresh token revokes the grant. |
 | `IDENTITY_SIGNING_KEY_STAGING_SECONDS`, `IDENTITY_SIGNING_KEY_VERIFICATION_SECONDS` | `300` / `900` | Timing of signing-key rotation. |
 
 ## Resources and clients file

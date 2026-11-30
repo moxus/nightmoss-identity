@@ -349,7 +349,7 @@ function repositories(state: State): IdentityRepositories {
       async consume(model, id, consumedAt) {
         const key = artifactKey(model, id);
         const current = state.artifacts.get(key);
-        if (current === undefined) return null;
+        if (current === undefined || current.consumedAt !== undefined) return null;
         const value = {
           ...current,
           consumedAt,

@@ -18,6 +18,7 @@ import {
   loginPage,
   logoutPage,
   recoveryCodesPage,
+  accountSignInPage,
   secondFactorEnrollmentPage,
   secondFactorPage,
   signedOutPage,
@@ -100,75 +101,6 @@ interface OidcGrantContext extends OidcContext {
     readonly route?: string;
   };
 }
-
-const REFRESH_TOKEN_MODEL = "RefreshToken";
-
-/**
- * oidc-provider deliberately revokes an entire grant when a consumed refresh
- * token is replayed. That is secure, but a lost rotation response can strand a
- * well-behaved MCP client. Permit exactly one retry of the immediate
- * predecessor during a short window. Every other replay - a second retry, or
- * any use after the window - reaches the provider as a consumed token, so the
- * provider revokes the whole grant: a stolen refresh token that is used after
- * the legitimate client rotated it ends the chain for both parties.
- *
- * Token endpoint requests are serialized per refresh token below, so the
- * find/consume pair is deterministic for this single-process deployment
- * baseline. The bounded maps contain only the provider adapter identifier.
- */
-const withRefreshTokenRetrySafety = (
-  store: OidcArtifactStore,
-  graceSeconds: number,
-  now: () => number = Date.now,
-): OidcArtifactStore => {
-  if (graceSeconds === 0) return store;
-  const retrying = new Set<string>();
-  const usedUntil = new Map<string, number>();
-
-  const prune = (instant: number): void => {
-    for (const [id, deadline] of usedUntil) {
-      if (deadline <= instant) usedUntil.delete(id);
-    }
-  };
-
-  return {
-    upsert: (value) => store.upsert(value),
-    async find(model, id) {
-      const found = await store.find(model, id);
-      if (model !== REFRESH_TOKEN_MODEL || found === null) return found;
-      const consumed = found.payload.consumed;
-      if (typeof consumed !== "number") return found;
-
-      const instant = now();
-      prune(instant);
-      const deadline = consumed * 1_000 + graceSeconds * 1_000;
-      if (deadline <= instant || usedUntil.has(id)) return found;
-
-      usedUntil.set(id, deadline);
-      retrying.add(id);
-      const payload = { ...found.payload };
-      delete payload.consumed;
-      return { ...found, payload };
-    },
-    findByUserCode: (model, userCode) =>
-      store.findByUserCode(model, userCode),
-    findByUid: (model, uid) => store.findByUid(model, uid),
-    async consume(model, id, consumedAt) {
-      if (model === REFRESH_TOKEN_MODEL && retrying.delete(id)) return;
-      await store.consume(model, id, consumedAt);
-    },
-    async destroy(model, id) {
-      retrying.delete(id);
-      usedUntil.delete(id);
-      await store.destroy(model, id);
-    },
-    revokeByGrantId: (model, grantId) =>
-      store.revokeByGrantId(model, grantId),
-    ...(store.deleteExpired === undefined
-      ? {}
-      : { deleteExpired: (before: Date) => store.deleteExpired!(before) }),
-  };
-};
 
 /**
  * A lock per key: holders of the same key run one after another, holders of
@@ -318,7 +250,7 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
       "Identity requireSecondFactor needs a secondFactor implementation",
     );
   const refreshTokenRetryGraceSeconds =
-    options.refreshTokenRetryGraceSeconds ?? 30;
+    options.refreshTokenRetryGraceSeconds ?? 0;
   if (
     !Number.isSafeInteger(refreshTokenRetryGraceSeconds) ||
     refreshTokenRetryGraceSeconds < 0 ||
@@ -353,7 +285,6 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
     loginFailureLimit,
     accessTokenTtlSeconds: options.accessTokenTtlSeconds ?? 10 * 60,
     refreshTokenTtlSeconds: options.refreshTokenTtlSeconds ?? 14 * 24 * 60 * 60,
-    refreshTokenRetryGraceSeconds,
     allowDynamicRegistration: options.allowDynamicRegistration ?? true,
     allowClientMetadataUrl: options.allowClientMetadataUrl ?? (() => true),
     // Client metadata URLs come from untrusted parties: fetch them only
@@ -558,11 +489,26 @@ const loginKey = (login: string): string =>
 const KNOWN_DEVICE_COOKIE = "nightmoss_known_device";
 
 /** Marks a browser that completed a login for this account before. */
-const knownDeviceValue = (key: string, login: string): string =>
-  createHmac("sha256", key)
-    .update("known-device\0")
-    .update(loginKey(login))
-    .digest("base64url");
+const KNOWN_DEVICE_SECONDS = 30 * 24 * 60 * 60;
+const knownDeviceValue = (key: string, login: string, id: string, version: number): string => {
+  const expiry = Math.floor(Date.now() / 1000) + KNOWN_DEVICE_SECONDS;
+  const body = Buffer.from(JSON.stringify([id, version, expiry])).toString("base64url");
+  return body + "." + knownDeviceSignature(key, login, body);
+};
+
+const knownDeviceSignature = (key: string, login: string, body: string): string =>
+  createHmac("sha256", key).update(JSON.stringify(["known-device", loginKey(login), body])).digest("base64url");
+
+const isKnownDevice = async (accounts: IdentityAccountDirectory, key: string, login: string, value?: string) => {
+  if (!value || value.length > 2048) return false;
+  const [body, mac, ...rest] = value.split(".");
+  if (!body || !mac || rest.length || !sameString(mac, knownDeviceSignature(key, login, body))) return false;
+  const [id, version, expiry] = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as [string, number, number];
+  if (expiry <= Date.now() / 1000) return false;
+  const account = await accounts.findAccountById(id);
+  return account?.status === "active" && loginKey(account.login) === loginKey(login) &&
+    (account.authenticationVersion ?? 0) === version;
+};
 
 const cookieValue = (header: string, name: string): string | undefined => {
   for (const part of header.split(";")) {
@@ -582,6 +528,7 @@ const sameString = (left: string, right: string): boolean => {
 type SecondFactorStage = "password" | "verified";
 
 interface SecondFactorTicket {
+  readonly authenticationVersion: number;
   readonly accountId: string;
   readonly login: string;
 }
@@ -604,6 +551,7 @@ const secondFactorTicket = (
     JSON.stringify({
       s: stage,
       a: ticket.accountId,
+      v: ticket.authenticationVersion,
       l: ticket.login,
       u: uid,
       e: Date.now() + SECOND_FACTOR_TICKET_MS,
@@ -646,8 +594,9 @@ const readSecondFactorTicket = (
       typeof value["e"] === "number" &&
       value["e"] > Date.now() &&
       typeof value["a"] === "string" &&
+      typeof value["v"] === "number" && Number.isSafeInteger(value["v"]) &&
       typeof value["l"] === "string"
-      ? { accountId: value["a"], login: value["l"] }
+      ? { accountId: value["a"], login: value["l"], authenticationVersion: value["v"] }
       : null;
   } catch {
     return null;
@@ -729,33 +678,24 @@ export const createIdentityOidcRuntime = (
       managedServiceAccountId(client) === undefined);
   const metadataFetch = createMetadataFetch(options.fetch);
   const hashedArtifacts = withHashedTokenIds(artifacts);
-  const refreshSafeArtifacts = withRefreshTokenRetrySafety(
-    hashedArtifacts,
-    options.refreshTokenRetryGraceSeconds,
-  );
-  // Secrets written before hashing was introduced are compared as hashes
-  // too; they are replaced in storage the next time the secret is rotated or
-  // the stored-secret migration runs.
-  // Two concurrent uses of one refresh token must not both see it unconsumed.
-  // Only requests for the same token wait on each other; the lock is taken
-  // when the token endpoint first looks the token up and held until that
-  // request has been answered.
-  const lockRefreshToken = keyedLock();
+  // Serialize redemption of a single credential within this process. Storage
+  // also enforces single use across issuer instances.
+  const lockCredential = keyedLock();
   const tokenRequest = new AsyncLocalStorage<Map<string, () => void>>();
   const providerArtifacts: OidcArtifactStore = {
-    ...refreshSafeArtifacts,
+    ...hashedArtifacts,
     async find(model, id) {
       const held = tokenRequest.getStore();
-      if (model === "RefreshToken" && held !== undefined && !held.has(id)) {
-        held.set(id, () => undefined);
-        held.set(id, await lockRefreshToken(id));
+      const key = model + ":" + id;
+      if ((model === "AuthorizationCode" || model === "RefreshToken") && held !== undefined && !held.has(key)) {
+        held.set(key, await lockCredential(key));
       }
       if (model === "Client") {
         const metadata = await inputOptions.findManagedClient?.(id);
         if (metadata !== undefined)
           return { model, id, payload: { ...metadata, managed_by: MANAGED_APPLICATION } };
       }
-      const found = await refreshSafeArtifacts.find(model, id);
+      const found = await hashedArtifacts.find(model, id);
       if (model !== "Client" || found === null) return found;
       const payload = { ...found.payload };
       if (typeof payload.client_secret === "string" && !isHashedClientSecret(payload.client_secret))
@@ -780,6 +720,13 @@ export const createIdentityOidcRuntime = (
     return true;
   };
   const policy = interactionPolicy.base();
+  policy.get("login")!.checks.add(new interactionPolicy.Check(
+    "public_identity_scopes", "Email requires a configured application", ctx => {
+      if (ctx.oidc.requestParamScopes.has("email") && isSelfRegistered(ctx.oidc.client as ClientRecord))
+        throw new errors.InvalidScope("Email requires a configured application", "email");
+      return false;
+    },
+  ));
   policy.get("consent")!.checks.add(new interactionPolicy.Check(
     "human_resource_access", "Resource access is required", async ctx => {
       const id = ctx.oidc.session?.accountId;
@@ -978,6 +925,8 @@ export const createIdentityOidcRuntime = (
             (rawContext as OidcContext).oidc?.client) as
             | ClientRecord
             | undefined;
+          if (resource.allowedClientIds && (!client || !resource.allowedClientIds.includes(client.clientId)))
+            throw new errors.InvalidTarget("Client is not authorized for this resource");
           const registeredScopes = client?.["registered_scopes"];
           const clientScopes = typeof registeredScopes === "string"
             ? new Set(registeredScopes.split(/\s+/u))
@@ -1036,12 +985,21 @@ export const createIdentityOidcRuntime = (
       token: `${options.issuerPath}/token`,
       userinfo: `${options.issuerPath}/me`,
     },
-    findAccount: async (_ctx: unknown, id: string, token?: object) => {
+    findAccount: async (ctx: OidcGrantContext, id: string, token?: object) => {
       // The provider supplies the validated authorization code or refresh token here,
       // even when the token request omits its resource parameter.
+      if (ctx.oidc?.route === "token" && isSelfRegistered(ctx.oidc.client) &&
+          token && "scope" in token && typeof token.scope === "string" &&
+          token.scope.split(" ").includes("email"))
+        throw new errors.InvalidGrant("Email requires a configured application");
       if (token && "resource" in token) {
         const resource = token.resource;
         const indicators = typeof resource === "string" ? [resource] : Array.isArray(resource) ? resource : [];
+        for (const indicator of indicators) {
+          const allowed = (await findResource(indicator))?.allowedClientIds;
+          if (allowed && (!ctx.oidc?.client || !allowed.includes(ctx.oidc.client.clientId)))
+            throw new errors.InvalidGrant("Client access to this resource was removed");
+        }
         if (!await permitsResources(id, indicators)) throw new errors.InvalidGrant("Resource access was removed");
       }
       const account = await accounts.findAccountById(id);
@@ -1055,7 +1013,7 @@ export const createIdentityOidcRuntime = (
             preferred_username: account.login,
             // Logins are administrator-assigned; an address is reported
             // only when the login is one, and never as verified.
-            ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(account.login)
+            ...(!isSelfRegistered(ctx.oidc?.client) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(account.login)
               ? { email: account.login, email_verified: false }
               : {}),
           };
@@ -1344,9 +1302,6 @@ export const createIdentityOidcRuntime = (
                 action: `${interactionRoot}/${encodeURIComponent(details.uid)}/login`,
                 clientName,
                 csrf,
-                offerSecondFactor:
-                  options.secondFactor !== undefined &&
-                  !options.requireSecondFactor,
               }),
             );
           }
@@ -1368,7 +1323,7 @@ export const createIdentityOidcRuntime = (
             const grantableScopes = new Set([
               "openid",
               "profile",
-              "email",
+              ...(selfRegistered ? [] : ["email"]),
               "offline_access",
             ]);
             const consentResources = [];
@@ -1425,9 +1380,15 @@ export const createIdentityOidcRuntime = (
           reply: FastifyReply,
           accountId: string,
           login: string,
+          authenticationVersion: number | undefined,
           amr: string[],
           startedAt: bigint,
         ): Promise<void> => {
+          const account = await accounts.findAccountById(accountId);
+          if (account?.status !== "active" || (account.authenticationVersion ?? 0) !== (authenticationVersion ?? 0)) {
+            await reply.headers(securityHeaders(options.issuer)).code(400).send("Sign-in has changed. Start again.");
+            return;
+          }
           emitAudit(options.audit, {
             ...auditBase(request, startedAt),
             outcome: "success",
@@ -1436,8 +1397,8 @@ export const createIdentityOidcRuntime = (
           // Exempts this browser from the per-account failure throttle.
           reply.raw.setHeader(
             "set-cookie",
-            `${KNOWN_DEVICE_COOKIE}=${knownDeviceValue(options.csrfKey, login)}; ` +
-              `Path=${options.issuerPath}; Max-Age=31536000; HttpOnly; SameSite=Lax` +
+            `${KNOWN_DEVICE_COOKIE}=${knownDeviceValue(options.csrfKey, login, accountId, authenticationVersion ?? 0)}; ` +
+              `Path=${options.issuerPath}; Max-Age=${KNOWN_DEVICE_SECONDS}; HttpOnly; SameSite=Lax` +
               (options.secureCookies ? "; Secure" : ""),
           );
           const result: InteractionResults = {
@@ -1499,10 +1460,7 @@ export const createIdentityOidcRuntime = (
             // the password, unless this browser signed in to it before.
             if (
               passwordFailures.blocked(loginKey(login)) &&
-              !sameString(
-                cookieValue(cookie, KNOWN_DEVICE_COOKIE) ?? "",
-                knownDeviceValue(options.csrfKey, login),
-              )
+              !await isKnownDevice(accounts, options.csrfKey, login, cookieValue(cookie, KNOWN_DEVICE_COOKIE))
             ) {
               emitAudit(options.audit, {
                 ...auditBase(request, startedAt),
@@ -1562,7 +1520,7 @@ export const createIdentityOidcRuntime = (
             passwordFailures.clear(loginKey(login));
             const secondFactor = options.secondFactor;
             if (secondFactor !== undefined) {
-              const proof = { accountId: account.id, login };
+              const proof = { accountId: account.id, login, authenticationVersion: account.authenticationVersion ?? 0 };
               const page = {
                 csrf: csrfToken(options.csrfKey, uid, cookie),
                 ticket: secondFactorTicket(
@@ -1578,23 +1536,26 @@ export const createIdentityOidcRuntime = (
                     ...page,
                     action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor`,
                   })
-                : options.requireSecondFactor || values.enroll === "on"
+                : options.requireSecondFactor
                   ? secondFactorEnrollmentPage({
                       ...page,
-                      ...(await secondFactor.beginEnrollment(account.id, login)),
+                      ...(await secondFactor.beginEnrollment(account.id, login, account.authenticationVersion)),
                       action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor/enroll`,
                       required: options.requireSecondFactor,
                     })
-                  : undefined;
-              if (html !== undefined)
-                return reply
+                  : accountSignInPage({
+                      ...page,
+                      login: account.login,
+                      action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor/choice`,
+                    });
+              return reply
                   .headers(
                     securityHeaders(options.issuer, details.params.redirect_uri),
                   )
                   .type("text/html; charset=utf-8")
                   .send(html);
             }
-            await finishLogin(request, reply, account.id, login, ["pwd"], startedAt);
+            await finishLogin(request, reply, account.id, login, account.authenticationVersion, ["pwd"], startedAt);
           },
         );
 
@@ -1625,9 +1586,11 @@ export const createIdentityOidcRuntime = (
             uid,
             cookie,
           );
+          const account = proof && await accounts.findAccountById(proof.accountId);
           if (
             details.prompt.name !== "login" ||
-            proof === null ||
+            proof === null || account?.status !== "active" ||
+            (account.authenticationVersion ?? 0) !== proof.authenticationVersion ||
             options.secondFactor === undefined
           ) {
             await reply
@@ -1656,6 +1619,34 @@ export const createIdentityOidcRuntime = (
         const secondFactorLimit = {
           config: { rateLimit: { max: 10, timeWindow: "1 minute" } },
         };
+
+        scope.post(
+          `${interactionRoot}/:uid/second-factor/choice`,
+          secondFactorLimit,
+          async (request, reply) => {
+            const startedAt = process.hrtime.bigint();
+            const step = await secondFactorStep(request, reply, "password");
+            if (step === null) return reply;
+            const { accountId, login } = step.proof;
+            const account = await accounts.findAccountById(accountId);
+            if (account?.status !== "active" || options.requireSecondFactor || await step.secondFactor.isEnrolled(accountId))
+              return reply.headers(step.headers).code(400).send("Sign-in has changed. Start again.");
+            const choice = body(request.body).choice;
+            if (choice === "continue") {
+              await finishLogin(request, reply, accountId, login, step.proof.authenticationVersion, ["pwd"], startedAt);
+              return;
+            }
+            if (choice !== "enroll") return reply.headers(step.headers).code(400).send("Invalid choice");
+            return reply.headers(step.headers).type("text/html; charset=utf-8").send(
+              secondFactorEnrollmentPage({
+                ...step.page,
+                ...(await step.secondFactor.beginEnrollment(accountId, login, step.proof.authenticationVersion)),
+                action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor/enroll`,
+                required: false,
+              }),
+            );
+          },
+        );
 
         scope.post(
           `${interactionRoot}/:uid/second-factor`,
@@ -1689,7 +1680,7 @@ export const createIdentityOidcRuntime = (
                 );
             }
             secondFactorFailures.clear(accountId);
-            await finishLogin(request, reply, accountId, login, ["pwd", "otp"], startedAt);
+            await finishLogin(request, reply, accountId, login, step.proof.authenticationVersion, ["pwd", "otp"], startedAt);
           },
         );
 
@@ -1708,13 +1699,14 @@ export const createIdentityOidcRuntime = (
             const codes = await step.secondFactor.confirmEnrollment(
               accountId,
               step.code,
+              step.proof.authenticationVersion,
             );
             reply.headers(step.headers).type("text/html; charset=utf-8");
             if (codes === null)
               return reply.code(401).send(
                 secondFactorEnrollmentPage({
                   ...step.page,
-                  ...(await step.secondFactor.beginEnrollment(accountId, login)),
+                  ...(await step.secondFactor.beginEnrollment(accountId, login, step.proof.authenticationVersion)),
                   action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor/enroll`,
                   required: options.requireSecondFactor,
                   error: "That code is not valid.",
@@ -1749,6 +1741,7 @@ export const createIdentityOidcRuntime = (
               reply,
               step.proof.accountId,
               step.proof.login,
+              step.proof.authenticationVersion,
               ["pwd", "otp"],
               startedAt,
             );

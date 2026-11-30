@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { sectionNavigation } from "./navigation";
   import { onMount, tick } from "svelte";
   import { allPages, errorMessage, formatDate, segment, statusLabel, type AdminRequest, type IssuedCredential, type User } from "./api";
   import ResourceAccess from "./ResourceAccess.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
 
+  const route = sectionNavigation("people");
   let { api, currentUserId }: { api: AdminRequest; currentUserId: string } = $props();
   let users: User[] = $state([]);
   let loading = $state(true);
@@ -34,6 +36,7 @@
       error = reason;
     } finally {
       loading = false;
+      restore();
     }
   }
 
@@ -52,27 +55,9 @@
     void focusDetail();
   }
 
-  function open(user: User) {
-    selected = user;
-    notice = "";
-    saveError = undefined;
-    void focusDetail();
-  }
-
-  async function back() {
-    if (editor && selected) {
-      editor = undefined;
-      saveError = undefined;
-      await focusDetail();
-      return;
-    }
-    editor = undefined;
-    selected = undefined;
-    transition = undefined;
-    notice = "";
-    saveError = undefined;
-    await tick();
-    listHeading?.focus();
+  function back() {
+    if ((editor || transition) && selected) route.up("id", selected.id);
+    else route.up();
   }
 
   function upsert(user: User) {
@@ -84,23 +69,28 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    const origin = location.href;
     saving = true;
     saveError = undefined;
     const body = { login: login.trim(), displayName: displayName.trim() };
     try {
       if (editor === "edit" && selected) {
-        upsert(await api<User>(`users/${segment(selected.id)}`, { method: "PATCH", version: selected.version, body }));
+        const saved = await api<User>(`users/${segment(selected.id)}`, { method: "PATCH", version: selected.version, body });
+        if (location.href !== origin) return;
+        upsert(saved);
         notice = "Person updated.";
       } else {
         const issued = await api<IssuedCredential>("users", { method: "POST", body });
+        if (location.href !== origin) return;
         upsert(issued.user);
         issue = issued;
         notice = "Person added.";
       }
       editor = undefined;
+      if (selected) route.replace("id", selected.id);
       if (!issue) await focusDetail();
     } catch (reason) {
-      saveError = reason;
+      if (location.href === origin) saveError = reason;
     } finally {
       saving = false;
     }
@@ -108,6 +98,7 @@
 
   async function applyTransition() {
     if (!selected || !transition) return;
+    const origin = location.href;
     saving = true;
     saveError = undefined;
     const operation = transition;
@@ -115,24 +106,57 @@
     try {
       if (operation === "recovery") {
         const issued = await api<IssuedCredential>(path, { method: "POST" });
+        if (location.href !== origin) return;
         upsert(issued.user);
         issue = issued;
-      } else upsert(await api<User>(path, { method: "POST" }));
+      } else {
+        const saved = await api<User>(path, { method: "POST" });
+        if (location.href !== origin) return;
+        upsert(saved);
+      }
       transition = undefined;
+      route.replace("id", selected.id);
       notice = outcomes[operation];
       if (!issue) await focusDetail();
     } catch (reason) {
-      saveError = reason;
+      if (location.href === origin) saveError = reason;
     } finally {
       saving = false;
+    }
+  }
+
+  function restore() {
+    const path = route.parts();
+    if (!path || loading || error) return;
+    selected = path[0] === "id" ? users.find(item => item.id === path[1]) : undefined;
+    notice = "";
+    saveError = undefined;
+    editor = undefined;
+    transition = undefined;
+    issue = undefined;
+    if (path.length === 1 && path[0] === "new") return edit();
+    if (selected) {
+      if (path.length === 3 && path[2] === "edit") return edit(selected);
+      if (path.length === 3 && selected.id !== currentUserId) {
+        if (path[2] === "disable" && selected.status !== "disabled") transition = "disable";
+        if (path[2] === "reenable" && selected.status === "disabled") transition = "reenable";
+        if (path[2] === "recovery" && selected.status === "active") transition = "recovery";
+      }
+      if (path.length !== 2 && !transition) route.replace("id", selected.id);
+      void focusDetail();
+    } else {
+      if (path.length) route.replace();
+      void tick().then(() => listHeading?.focus());
     }
   }
 
   onMount(() => { void load(); });
 </script>
 
+<svelte:window onhashchange={restore} />
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.displayName : "People"}</button>
+  <button class="back" onclick={back} disabled={saving}>← {(editor || transition) && selected ? selected.displayName : "People"}</button>
   <h1 tabindex="-1" bind:this={detailHeading}>{editor === "add" ? "Add person" : editor === "edit" ? "Edit person" : selected?.displayName}</h1>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
@@ -157,46 +181,50 @@
         <p>{transition === "disable" ? "This person will lose the ability to sign in." : transition === "recovery" ? "This issues a new one-time password recovery credential." : "This person will be able to sign in again."}</p>
         <div class="actions">
           <button class="primary" onclick={applyTransition} disabled={saving}>{verbs[transition]}</button>
-          <button onclick={() => { transition = undefined; saveError = undefined; void focusDetail(); }} disabled={saving}>Cancel</button>
+          <button onclick={back} disabled={saving}>Cancel</button>
         </div>
       </div>
     {:else}
       <div class="actions">
-        <button onclick={() => edit(selected)}>Edit person</button>
+        <button onclick={() => selected && route.go("id", selected.id, "edit")}>Edit person</button>
         {#if selected.id !== currentUserId}
           {#if selected.status === "disabled"}
-            <button onclick={() => { transition = "reenable"; }}>Enable account…</button>
+            <button onclick={() => selected && route.go("id", selected.id, "reenable")}>Enable account…</button>
           {:else}
-            <button onclick={() => { transition = "disable"; }}>Disable account…</button>
+            <button onclick={() => selected && route.go("id", selected.id, "disable")}>Disable account…</button>
           {/if}
           {#if selected.status === "active"}
-            <button onclick={() => { transition = "recovery"; }}>Issue recovery credential…</button>
+            <button onclick={() => selected && route.go("id", selected.id, "recovery")}>Issue recovery credential…</button>
           {/if}
         {/if}
       </div>
     {/if}
   {/if}
 {:else}
-  <p>Manage the people who can sign in to this issuer.</p>
-  <div class="section-heading">
-    <h2 tabindex="-1" bind:this={listHeading}>Directory</h2>
-    <button class="primary" onclick={() => edit()}>Add person</button>
+  <div class="section-heading people-heading">
+    <h1 tabindex="-1" bind:this={listHeading}>People</h1>
+    <button class="primary" onclick={() => route.go("new")}>Add person</button>
   </div>
   <AsyncPanel {loading} {error} retry={load}>
-    {#if users.length > 0}<label class="search">Find a person <input type="search" placeholder="Name or login" bind:value={filter} /></label>{/if}
-    {#if matches.length === 0}<p class="empty">{filter ? "No people match this search." : "No people in the directory."}</p>{/if}
-    <ul class="records">
-      {#each matches as user (user.id)}
-        <li>
-          <div class="record-content">
-            <strong>{user.displayName}{user.id === currentUserId ? " (you)" : ""}</strong>
-            <small>{user.login}</small>
-          </div>
-          <span class="badge" class:disabled={user.status === "disabled"}>{statusLabel[user.status]}</span>
-          <button onclick={() => open(user)} aria-label={'View ' + user.displayName}>View</button>
-        </li>
-      {/each}
-    </ul>
+    {#if users.length > 0}
+      <label class="people-search"><span class="sr-only">Find a person</span><input type="search" placeholder="Find by name or login" bind:value={filter} /></label>
+    {/if}
+    {#if matches.length === 0}
+      <p class="empty">{filter ? "No people match this search." : "No people in the directory."}</p>
+    {:else}
+      <table class="people-table" aria-label="People">
+        <thead><tr><th scope="col">Name / login</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+          {#each matches as user (user.id)}
+            <tr>
+              <td><strong>{user.displayName}{user.id === currentUserId ? " (you)" : ""}</strong><small>{user.login}</small></td>
+              <td><span class="badge" class:disabled={user.status === "disabled"}>{statusLabel[user.status]}</span></td>
+              <td><a class="record-link" href={route.href("id", user.id)} onclick={(event) => route.follow(event, "id", user.id)} aria-label={'View ' + user.displayName}>View</a></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
   </AsyncPanel>
 {/if}
 

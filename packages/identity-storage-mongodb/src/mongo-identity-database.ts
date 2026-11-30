@@ -328,7 +328,7 @@ function repos(
           id,
           session,
         );
-        if (!current) return null;
+        if (!current || current.consumedAt !== undefined) return null;
         return cas(
           context.collection("oauthArtifacts"),
           key(m, id),

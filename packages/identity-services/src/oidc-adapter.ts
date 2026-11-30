@@ -83,9 +83,13 @@ export function createOidcAdapterFactory(
         );
       },
       async consume(id) {
-        await database.transaction((r) =>
+        const consumed = await database.transaction((r) =>
           r.oauthArtifacts.consume(model, id, instant()),
         );
+        if (consumed === null)
+          throw Object.assign(new Error("invalid_grant"), {
+            statusCode: 400, expose: true, error_description: "Credential has already been used or revoked",
+          });
       },
       async destroy(id) {
         await database.transaction((r) => r.oauthArtifacts.destroy(model, id));

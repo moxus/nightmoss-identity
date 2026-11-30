@@ -128,14 +128,20 @@ export class TotpService {
   public async beginEnrollment(
     userId: UserId,
     accountLabel: string,
+    expectedVersion?: number,
   ): Promise<TotpEnrollment> {
     return this.#database.transaction(async (repositories) => {
       const current = await repositories.oauthArtifacts.find(
         TOTP_CREDENTIAL_MODEL,
         userId,
       );
+      const user = await repositories.users.findById(userId);
+      if (user?.status !== "active" || (expectedVersion !== undefined && expectedVersion !== user.authenticationVersion))
+        throw new TypeError("Account changed during enrollment");
+      if (current?.payload.confirmed === true)
+        throw new TypeError("A second factor is already enrolled");
       let secret: string;
-      if (current === null) {
+      if (current === null || current.payload.authenticationVersion !== user.authenticationVersion) {
         secret = base32Encode(this.#random(20));
         const now = this.#now().toISOString();
         await repositories.oauthArtifacts.upsert({
@@ -144,6 +150,7 @@ export class TotpService {
           payload: {
             secret: this.#encrypt(secret),
             confirmed: false,
+            authenticationVersion: user.authenticationVersion,
             lastCounter: 0,
             recovery: [],
           },
@@ -152,10 +159,7 @@ export class TotpService {
           version: 0,
         });
       } else {
-        const stored = this.#read(current);
-        if (stored.confirmed)
-          throw new TypeError("A second factor is already enrolled");
-        secret = stored.secret;
+        secret = this.#read(current).secret;
       }
       const label = encodeURIComponent(`${this.#issuerName}:${accountLabel}`);
       return {
@@ -169,6 +173,7 @@ export class TotpService {
   public async confirmEnrollment(
     userId: UserId,
     code: string,
+    expectedVersion?: number,
   ): Promise<readonly string[] | null> {
     return this.#database.transaction(async (repositories) => {
       const current = await repositories.oauthArtifacts.find(
@@ -178,6 +183,9 @@ export class TotpService {
       if (current === null) return null;
       const stored = this.#read(current);
       if (stored.confirmed) return null;
+      const user = await repositories.users.findById(userId);
+      if (user?.status !== "active" || current.payload.authenticationVersion !== user.authenticationVersion ||
+          (expectedVersion !== undefined && expectedVersion !== user.authenticationVersion)) return null;
       const counter = this.#matchingCounter(stored, code);
       if (counter === null) return null;
       const codes = Array.from({ length: RECOVERY_CODES }, () =>

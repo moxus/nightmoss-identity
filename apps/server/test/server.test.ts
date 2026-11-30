@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createLiveAccountAccessTokenValidator } from "../src/directory.js";
 import { test } from "node:test";
 import { createLocalJWKSet, type JSONWebKeySet } from "jose";
 import {
@@ -91,6 +92,9 @@ test("machine-to-machine: a service account gets an audience-bound token", async
   assert.equal(principal.clientId, credentials.clientId);
   assert.deepEqual(principal.scopes, ["orders:read"]);
 
+  const live = createLiveAccountAccessTokenValidator(validator, harness.server.identity.service);
+  assert.equal((await live.validate(String(body.access_token))).subject, accountId);
+
   // The token is for the orders API only: the management API refuses it.
   const management = await harness.app.inject({
     url: `${harness.base}/v1/users`,
@@ -148,6 +152,11 @@ test("machine-to-machine: a service account gets an audience-bound token", async
       .statusCode,
     200,
   );
+  const disabled = await harness.app.inject({
+    method: "POST", url: `${harness.base}/v1/users/${accountId}/disable`, headers: { authorization },
+  });
+  assert.equal(disabled.statusCode, 200, disabled.body);
+  await assert.rejects(live.validate(String(body.access_token)), TokenValidationError);
 });
 
 test("machine-to-machine: scopes outside serviceAccountScopes cannot be assigned", async (t) => {
@@ -332,4 +341,16 @@ test("human resource grants gate authorization, code exchange and refresh", asyn
   } }), /invalid_grant/u);
   assert.equal((await h.app.inject({ method: "PUT", url: path, headers: { authorization }, payload: { mode: "all-people" } })).statusCode, 200);
   assert.ok((await signIn(h, client)).access_token);
+});
+
+test("only built-in administration clients can authorize the management resource", async (t) => {
+  const harness = await start(t);
+  const request = new URLSearchParams({
+    response_type: "code", client_id: "orders-spa", redirect_uri: "https://orders.example.test/callback",
+    code_challenge_method: "S256", code_challenge: "a".repeat(43),
+    scope: "identity:users:write", resource: harness.config.issuer + "/v1",
+  });
+  const result = await harness.app.inject({ url: harness.base + "/auth?" + request });
+  assert.equal(result.statusCode, 303, result.body);
+  assert.equal(new URL(String(result.headers.location)).searchParams.get("error"), "invalid_target");
 });

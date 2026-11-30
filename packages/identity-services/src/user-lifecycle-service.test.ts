@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-core/testing";
+import { createTotpService, totpCode } from "./totp-service.js";
 import { IdentityServiceError } from "./errors.js";
 import { createIdentityService } from "./identity-service.js";
 import { createIdentityUserLifecycleService } from "./user-lifecycle-service.js";
@@ -118,6 +119,11 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
     isCode("conflict"),
   );
 
+  const factors = createTotpService(database, {
+    encryptionKey: Buffer.alloc(32, 1), issuerName: "Nightmoss", now: () => clock,
+  });
+  const enrollment = await factors.beginEnrollment(issued.user.id, renamed.login);
+  await factors.confirmEnrollment(issued.user.id, totpCode(enrollment.secret, Math.floor(clock.getTime() / 30_000)));
   const firstRecovery = await lifecycle.startPasswordRecovery({
     actorId: administratorId,
     userId: issued.user.id,
@@ -126,6 +132,7 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
     actorId: administratorId,
     userId: issued.user.id,
   });
+  assert.equal(await factors.isEnrolled(issued.user.id), true);
   assert.notEqual(firstRecovery.credential, secondRecovery.credential);
   await assert.rejects(
     () => authentication.authenticate(browserSession.token),
@@ -143,6 +150,7 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
     credential: secondRecovery.credential,
     password: "Recovery-Password_2026!",
   });
+  assert.equal(await factors.isEnrolled(issued.user.id), false);
   await authentication.authenticatePassword({
     login: "renamed@example.test",
     password: "Recovery-Password_2026!",

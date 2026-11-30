@@ -71,7 +71,7 @@ const hashTokenId = (id: string): string =>
  * database.
  *
  * Rows written before this wrapper existed are found under their raw
- * identifier once and rewritten in hashed form.
+ * identifier until they expire.
  */
 export const withHashedTokenIds = (
   store: OidcArtifactStore,
@@ -85,6 +85,21 @@ export const withHashedTokenIds = (
   const inward = (payload: AdapterPayload, id: string): AdapterPayload =>
     payload.jti === undefined ? payload : { ...payload, jti: hashTokenId(id) };
 
+  // Legacy rows stay at their original key until expiration or rotation.
+  // Never create a second independently consumable copy of a credential.
+  const lookup = async (model: string, id: string) => {
+    if (!hashed(model)) return store.find(model, id);
+    const [current, legacy] = await Promise.all([
+      store.find(model, hashTokenId(id)),
+      id.startsWith(TOKEN_ID_HASH_PREFIX) ? null : store.find(model, id),
+    ]);
+    // An interrupted migration by an older issuer could leave two rows
+    // with conflicting consumption state. Neither copy is authoritative.
+    if (legacy && current) return null;
+    if (legacy && legacy.payload.jti !== undefined && legacy.payload.jti !== id) return null;
+    return current ?? legacy;
+  };
+
   return {
     async upsert(value) {
       if (!hashed(value.model)) return store.upsert(value);
@@ -95,45 +110,18 @@ export const withHashedTokenIds = (
       });
     },
     async find(model, id) {
-      if (!hashed(model)) return store.find(model, id);
-      const storageId = hashTokenId(id);
-      const found = await store.find(model, storageId);
-      if (found !== null)
-        return { ...found, id, payload: outward(found.payload, id) };
-      // A stored digest must never work as a credential: without this guard
-      // the fallback below would find the hashed row under its own id.
-      if (id.startsWith(TOKEN_ID_HASH_PREFIX)) return null;
-      const legacy = await store.find(model, id);
-      if (
-        legacy === null ||
-        (legacy.payload.jti !== undefined && legacy.payload.jti !== id)
-      )
-        return null;
-      const { consumed: _consumed, ...payload } = legacy.payload;
-      await store.upsert({
-        model,
-        id: storageId,
-        payload: inward(payload, id),
-        ...(legacy.expiresAt === undefined
-          ? {}
-          : { expiresAt: legacy.expiresAt }),
-      });
-      if (typeof legacy.payload.consumed === "number")
-        await store.consume(
-          model,
-          storageId,
-          new Date(legacy.payload.consumed * 1_000),
-        );
-      await store.destroy(model, id);
-      return legacy;
+      const row = await lookup(model, id);
+      return hashed(model) && row ? { ...row, id, payload: outward(row.payload, id) } : row;
     },
     findByUserCode: (model, userCode) => store.findByUserCode(model, userCode),
     findByUid: (model, uid) => store.findByUid(model, uid),
     async consume(model, id, consumedAt) {
-      await store.consume(model, hashed(model) ? hashTokenId(id) : id, consumedAt);
+      const row = await lookup(model, id);
+      return row ? store.consume(model, row.id, consumedAt) : false;
     },
     async destroy(model, id) {
-      await store.destroy(model, hashed(model) ? hashTokenId(id) : id);
+      const row = await lookup(model, id);
+      if (row) await store.destroy(model, row.id);
     },
     revokeByGrantId: (model, grantId) => store.revokeByGrantId(model, grantId),
     ...(store.deleteExpired === undefined

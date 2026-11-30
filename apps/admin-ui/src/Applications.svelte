@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sectionNavigation } from "./navigation";
   import { onMount, tick } from "svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
@@ -6,6 +7,7 @@
 
   const idPattern = String.raw`[A-Za-z0-9][A-Za-z0-9._\-]{2,99}`;
 
+  const route = sectionNavigation("applications");
   let { api }: { api: AdminRequest } = $props();
   let applications: Application[] = $state([]);
   let selected: Application | undefined = $state();
@@ -41,13 +43,8 @@
       error = reason;
     } finally {
       loading = false;
+      restore();
     }
-  }
-
-  function open(application: Application) {
-    selected = application;
-    notice = "";
-    void focusHeading();
   }
 
   function edit() {
@@ -64,15 +61,13 @@
   }
 
   function back() {
-    if (!editor) selected = undefined;
-    editor = false;
-    saveError = undefined;
-    notice = "";
-    void focusHeading();
+    if (editor && selected) route.up("id", selected.clientId);
+    else route.up();
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    const origin = location.href;
     saving = true;
     saveError = undefined;
     try {
@@ -95,23 +90,42 @@
       const saved = previous
         ? await api<Application>(`applications/${segment(previous.clientId)}`, { method: "PATCH", body: { ...body, version: previous.version } })
         : await api<Application>("applications", { method: "POST", body: { ...body, clientId: clientId.trim() } });
+      if (location.href !== origin) return;
       applications = previous
         ? applications.map((item) => item.clientId === saved.clientId ? saved : item)
         : [...applications, saved];
+      route.replace("id", saved.clientId);
       selected = saved;
       editor = false;
       notice = previous ? "Application updated." : "Application registered.";
       issuedSecret = newSecret;
       if (!issuedSecret) void focusHeading();
     } catch (reason) {
-      saveError = reason;
+      if (location.href === origin) saveError = reason;
     } finally {
       saving = false;
     }
   }
 
+  function restore() {
+    const path = route.parts();
+    if (!path || loading || error) return;
+    selected = path[0] === "id" ? applications.find(item => item.clientId === path[1]) : undefined;
+    notice = "";
+    saveError = undefined;
+    editor = false;
+    issuedSecret = "";
+    if (path.length === 1 && path[0] === "new") return edit();
+    if (selected && path.length === 3 && path[2] === "edit" && selected.source === "managed") return edit();
+    if (selected && path.length !== 2) route.replace("id", selected.clientId);
+    if (!selected && path.length) route.replace();
+    void focusHeading();
+  }
+
   onMount(() => { void load(); });
 </script>
+
+<svelte:window onhashchange={restore} />
 
 {#if editor || selected}
   <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Applications"}</button>
@@ -164,13 +178,13 @@
       <dt>Redirect URLs</dt><dd>{#each selected.redirectUris as uri (uri)}<div><code>{uri}</code></div>{/each}</dd>
       <dt>Post-logout redirect URLs</dt><dd>{#each selected.postLogoutRedirectUris as uri (uri)}<div><code>{uri}</code></div>{:else}None{/each}</dd>
     </dl>
-    {#if selected.source === "managed"}<button class="primary more" onclick={edit}>Edit application</button>{/if}
+    {#if selected.source === "managed"}<button class="primary more" onclick={() => selected ? route.go("id", selected.clientId, "edit") : route.go("new")}>Edit application</button>{/if}
   {/if}
 {:else}
   <p>Review the OAuth clients registered with this issuer and configure how managed applications sign in.</p>
   <div class="section-heading">
     <h2 tabindex="-1" bind:this={heading}>Registered clients</h2>
-    <button class="primary" onclick={edit} disabled={loading}>Register application</button>
+    <button class="primary" onclick={() => selected ? route.go("id", selected.clientId, "edit") : route.go("new")} disabled={loading}>Register application</button>
   </div>
   <AsyncPanel {loading} {error} retry={load}>
     {#if applications.length === 0}<p class="empty">No applications registered.</p>{/if}
@@ -179,7 +193,7 @@
         <li>
           <div class="record-content"><strong>{item.name}</strong><small><code>{item.clientId}</code></small></div>
           <span class="badge">{sourceLabel[item.source]}</span>
-          <button onclick={() => open(item)} aria-label={'View ' + item.name}>View</button>
+          <a class="record-link" href={route.href("id", item.clientId)} onclick={(event) => route.follow(event, "id", item.clientId)} aria-label={'View ' + item.name}>View</a>
         </li>
       {/each}
     </ul>

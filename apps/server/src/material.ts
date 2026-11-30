@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile } from "node:fs/promises";
+import { hkdfSync, randomBytes, randomUUID } from "node:crypto";
+import { link, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
   SigningKeyRotationService,
@@ -10,11 +10,12 @@ import { FileSigningKeyStore } from "./signing-key-store.js";
 export interface IdentitySecrets {
   readonly cookieKeys: readonly [string, string];
   readonly csrfKey: string;
+  readonly separateTotpKey?: true;
 }
 
 const readOrCreateJson = async <T>(
   path: string,
-  create: () => T,
+  create: () => T | Promise<T>,
   validate: (value: unknown) => value is T,
 ): Promise<T> => {
   try {
@@ -30,27 +31,28 @@ const readOrCreateJson = async <T>(
     }
   }
 
-  const value = create();
-  let file;
+  const value = await create();
+  const temporary = path + "." + randomUUID() + ".tmp";
+  const file = await open(temporary, "wx", 0o600);
   try {
-    file = await open(path, "wx", 0o600);
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
-      throw error;
+    try {
+      await file.writeFile(JSON.stringify(value) + "\n", "utf8");
+      await file.sync();
+    } finally {
+      await file.close();
     }
-    const concurrentValue: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (!validate(concurrentValue)) {
-      throw new TypeError(`Invalid Identity material in ${path}`);
+    try {
+      await link(temporary, path);
+      return value;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      const winner: unknown = JSON.parse(await readFile(path, "utf8"));
+      if (!validate(winner)) throw new TypeError(`Invalid Identity material in ${path}`);
+      return winner;
     }
-    return concurrentValue;
-  }
-  try {
-    await file.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
-    await file.sync();
   } finally {
-    await file.close();
+    await unlink(temporary);
   }
-  return value;
 };
 
 const isSecrets = (value: unknown): value is IdentitySecrets => {
@@ -80,6 +82,7 @@ export const loadIdentityMaterial = async (input: {
 }): Promise<{
   readonly jwks: IdentityOidcOptions["jwks"];
   readonly secrets: IdentitySecrets;
+  readonly totpEncryptionKey: Buffer;
 }> => {
   await mkdir(input.keysDirectory, { recursive: true, mode: 0o700 });
   const signingKeys = new SigningKeyRotationService(
@@ -89,19 +92,32 @@ export const loadIdentityMaterial = async (input: {
       verificationOverlapMs: input.signingKeyVerificationSeconds * 1_000,
     },
   );
+  const keyFile = join(input.keysDirectory, "totp-key.json");
+  const isTotpKey = (value: unknown): value is string =>
+    typeof value === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value) &&
+    Buffer.from(value, "base64url").toString("base64url") === value;
   const [, secrets] = await Promise.all([
     signingKeys.initialize(),
     readOrCreateJson<IdentitySecrets>(
       join(input.keysDirectory, "secrets.json"),
-      () => ({
-        cookieKeys: [
-          randomBytes(48).toString("base64url"),
-          randomBytes(48).toString("base64url"),
-        ],
-        csrfKey: randomBytes(48).toString("base64url"),
-      }),
+      async () => {
+        await readOrCreateJson(keyFile, () => randomBytes(32).toString("base64url"), isTotpKey);
+        return {
+          separateTotpKey: true,
+          cookieKeys: [
+            randomBytes(48).toString("base64url"),
+            randomBytes(48).toString("base64url"),
+          ],
+          csrfKey: randomBytes(48).toString("base64url"),
+        };
+      },
       isSecrets,
     ),
   ]);
-  return { jwks: await signingKeys.providerJwks(), secrets };
+  const totpKey = await readOrCreateJson(keyFile, () => {
+    if (secrets.separateTotpKey) throw new Error("Missing Identity TOTP encryption key");
+    // Preserve previously encrypted enrollments on the first upgraded startup.
+    return Buffer.from(hkdfSync("sha256", secrets.csrfKey, Buffer.alloc(0), "nightmoss-totp-secret-v1", 32)).toString("base64url");
+  }, isTotpKey);
+  return { jwks: await signingKeys.providerJwks(), secrets, totpEncryptionKey: Buffer.from(totpKey, "base64url") };
 };

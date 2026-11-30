@@ -176,6 +176,7 @@ test("provides oidc-provider compatible general artifact persistence", async () 
   assert.equal((await adapter.findByUid("interaction"))?.accountId, "usr_1");
   now = new Date("2026-01-01T00:00:10.000Z");
   await adapter.consume("code-1");
+  await assert.rejects(adapter.consume("code-1"), { message: "invalid_grant", statusCode: 400, expose: true });
   assert.equal((await adapter.find("code-1"))?.consumed, 1_767_225_610);
   await adapter.revokeByGrantId("grant-1");
   assert.equal(await adapter.find("code-1"), undefined);

@@ -292,6 +292,7 @@ export class IdentityUserLifecycleService {
         const prior =
           await repositories.passwordCredentials.findByUserId(currentUser.id);
         if (prior === null) throw invalidCredential();
+        await repositories.oauthArtifacts.destroy("TotpCredential", currentUser.id);
         credential = await repositories.passwordCredentials.compareAndSet(
           { ...hashed, version: prior.version + 1 },
           prior.version,
@@ -343,9 +344,6 @@ export class IdentityUserLifecycleService {
       await repositories.setupCredentials.revokeAllForUser(user.id, now);
       await repositories.browserSessions.revokeAllForUser(user.id, now);
       await repositories.oauthArtifacts.revokeForAccount(user.id);
-      // Recovery is also the way back in after a lost authenticator: the
-      // person enrols a second factor again after setting a new password.
-      await repositories.oauthArtifacts.destroy("TotpCredential", user.id);
       const updated = {
         ...user,
         authenticationVersion: user.authenticationVersion + 1,
@@ -607,6 +605,13 @@ export class IdentityUserLifecycleService {
   async #activeAdministratorCount(
     repositories: IdentityRepositories,
   ): Promise<number> {
+    // A shared write makes concurrent administrator removals conflict even
+    // when they touch disjoint people under MongoDB snapshot isolation.
+    const now = this.#instant();
+    await repositories.oauthArtifacts.upsert({
+      model: "AdministratorRemovalGuard", id: "global", payload: {},
+      createdAt: now, updatedAt: now, version: 0,
+    });
     let count = 0;
     let after: string | undefined;
     do {

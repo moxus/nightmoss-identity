@@ -23,10 +23,22 @@ test("enrols, verifies without replay and consumes recovery codes", async () => 
     now: () => new Date(time),
   });
   const user = identityId<"user">("usr_totp");
+  await database.transaction(r => r.users.insert({
+    id: user, normalizedLogin: "admin@example.test", displayName: "Admin", kind: "human", status: "active",
+    authenticationVersion: 1, createdAt: new Date(time).toISOString(), updatedAt: new Date(time).toISOString(), version: 0,
+  }));
   const counter = () => Math.floor(time / 1_000 / 30);
 
   assert.equal(await service.isEnrolled(user), false);
+  const previous = await service.beginEnrollment(user, "admin@example.test");
+  await database.transaction(async r => {
+    const current = await r.users.findById(user);
+    assert.ok(current);
+    await r.users.compareAndSet({ ...current, authenticationVersion: 2, version: 1 }, 0);
+  });
+  assert.equal(await service.confirmEnrollment(user, totpCode(previous.secret, counter())), null);
   const enrollment = await service.beginEnrollment(user, "admin@example.test");
+  assert.notEqual(enrollment.secret, previous.secret);
   assert.match(enrollment.uri, /^otpauth:\/\/totp\/Nightmoss%3Aadmin%40example\.test\?secret=/u);
   // Resuming returns the same pending secret.
   assert.equal(

@@ -56,6 +56,7 @@ test("enforces bearer scope plus current administrator assignment and protects o
       "identity:users:read",
       "identity:users:write",
     ]),
+    "unlisted-client": { ...principal(administrator.subject, ["identity:users:read"]), clientId: "other-app" },
     "wrong-audience": new TokenValidationError(
       "wrong_audience",
       "Wrong audience",
@@ -66,6 +67,7 @@ test("enforces bearer scope plus current administrator assignment and protects o
     users,
     serviceAccounts,
     accessTokens: tokens,
+    allowedClientIds: ["test-client"],
     rateLimit: { maximumAttempts: 2, windowMs: 60_000 },
   });
 
@@ -77,6 +79,10 @@ test("enforces bearer scope plus current administrator assignment and protects o
   assert.equal(unauthenticated.statusCode, 401);
   assert.equal(unauthenticated.headers["cache-control"], "no-store");
 
+  const unlisted = await app.inject({
+    method: "GET", url: "/identity/v1/users", headers: { authorization: "Bearer unlisted-client" },
+  });
+  assert.equal(unlisted.statusCode, 403);
   const wrongAudience = await app.inject({
     method: "GET",
     url: "/identity/v1/users",

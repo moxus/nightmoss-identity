@@ -1,3 +1,4 @@
+import { errors } from "oidc-provider";
 import type { Adapter, AdapterFactory, AdapterPayload } from "oidc-provider";
 import type { OidcArtifactStore } from "./types.js";
 
@@ -35,7 +36,8 @@ export const createOidcAdapterFactory =
     },
 
     async consume(id) {
-      await store.consume(model, id, new Date());
+      if (await store.consume(model, id, new Date()) === false)
+        throw new errors.InvalidGrant("Credential has already been used or revoked");
     },
 
     async destroy(id) {
@@ -93,10 +95,10 @@ export class InMemoryOidcArtifactStore implements OidcArtifactStore {
     return this.#findWhere(model, (payload) => payload.uid === uid);
   }
 
-  async consume(model: string, id: string, consumedAt: Date): Promise<void> {
+  async consume(model: string, id: string, consumedAt: Date): Promise<boolean> {
     const key = this.#key(model, id);
     const current = this.#values.get(key);
-    if (current === undefined) return;
+    if (current === undefined || current.payload.consumed !== undefined) return false;
     this.#values.set(key, {
       ...current,
       payload: {
@@ -104,6 +106,7 @@ export class InMemoryOidcArtifactStore implements OidcArtifactStore {
         consumed: Math.floor(consumedAt.getTime() / 1_000),
       },
     });
+    return true;
   }
 
   async destroy(model: string, id: string): Promise<void> {

@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { sectionNavigation } from "./navigation";
   import { onMount, tick } from "svelte";
   import { allPages, errorMessage, segment, statusLabel, type AdminRequest, type Client, type IssuedClient, type Page, type Resource, type User } from "./api";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
 
+  const route = sectionNavigation("service-accounts");
   let { api }: { api: AdminRequest } = $props();
   let accounts: User[] = $state([]);
   let selected: User | undefined = $state();
@@ -41,6 +43,7 @@
       error = reason;
     } finally {
       loading = false;
+      restore();
     }
   }
 
@@ -92,36 +95,38 @@
   }
 
   function back() {
-    if (!editor) selected = undefined;
-    editor = undefined;
-    action = undefined;
-    notice = "";
-    saveError = undefined;
-    void focusHeading();
+    if ((editor || action) && selected) route.up("id", selected.id);
+    else route.up();
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    const origin = location.href;
     saving = true;
     saveError = undefined;
     try {
       if (editor === "account") {
         const account = await api<User>("service-accounts", { method: "POST", body: { displayName: name.trim() } });
+        if (location.href !== origin) return;
         accounts = [...accounts, account];
         editor = undefined;
+        route.replace("id", account.id);
         open(account);
         notice = "Service account created.";
       } else if (selected && resource && scopes.length > 0) {
         const clientName = name.trim();
-        issue = await api<IssuedClient>(`service-accounts/${segment(selected.id)}/clients`, {
+        const issued = await api<IssuedClient>(`service-accounts/${segment(selected.id)}/clients`, {
           method: "POST", body: { clientName, resource: resource.name, scopes: $state.snapshot(scopes) },
         });
+        if (location.href !== origin) return;
+        issue = issued;
         clients = [...clients, { clientName, clientId: issue.clientId, resource: issue.resource, scopes: issue.scopes }];
         editor = undefined;
+        route.replace("id", selected.id);
         notice = "Client created.";
       }
     } catch (reason) {
-      saveError = reason;
+      if (location.href === origin) saveError = reason;
     } finally {
       saving = false;
     }
@@ -136,32 +141,63 @@
 
   async function changeClient() {
     if (!action) return;
+    const origin = location.href;
     saving = true;
     saveError = undefined;
     const id = action.client.clientId;
     try {
       if (action.type === "rotate") {
-        issue = await api<IssuedClient>(`clients/${segment(id)}/rotate-secret`, { method: "POST" });
+        const issued = await api<IssuedClient>(`clients/${segment(id)}/rotate-secret`, { method: "POST" });
+        if (location.href !== origin) return;
+        issue = issued;
         notice = "Client secret rotated.";
       } else {
         await api<void>(`clients/${segment(id)}/revoke`, { method: "DELETE" });
+        if (location.href !== origin) return;
         clients = clients.filter(({ clientId }) => clientId !== id);
         notice = "Client revoked.";
       }
+      if (selected) route.replace("id", selected.id);
       action = undefined;
       if (!issue) void focusHeading();
     } catch (reason) {
-      saveError = reason;
+      if (location.href === origin) saveError = reason;
     } finally {
       saving = false;
     }
   }
 
+  function restore() {
+    const path = route.parts();
+    if (!path || loading || error) return;
+    selected = path[0] === "id" ? accounts.find(item => item.id === path[1]) : undefined;
+    notice = "";
+    saveError = undefined;
+    editor = undefined;
+    action = undefined;
+    issue = undefined;
+    if (path.length === 1 && path[0] === "new") return edit("account");
+    if (selected) {
+      const account = selected;
+      clients = [];
+      void loadClients(account).then(() => {
+        if (location.hash !== route.href(...path) || clientError) return;
+        const client = clients.find(item => item.clientId === path[3]);
+        if (path.length === 4 && client && (path[2] === "rotate" || path[2] === "revoke")) confirm(path[2], client);
+        else if (path.length !== 2 && !editor) route.replace("id", account.id);
+      });
+      if (path.length === 3 && path[2] === "new-client" && account.status === "active") return edit("client");
+    } else if (path.length) route.replace();
+    void focusHeading();
+  }
+
   onMount(() => { void load(); });
 </script>
 
+<svelte:window onhashchange={restore} />
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.displayName : "Service accounts"}</button>
+  <button class="back" onclick={back} disabled={saving}>← {(editor || action) && selected ? selected.displayName : "Service accounts"}</button>
   <h1 tabindex="-1" bind:this={heading}>{editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate client secret" : "Revoke client") : selected?.displayName}</h1>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
@@ -207,7 +243,7 @@
       <p>{action.type === "rotate" ? "The current secret will stop working for" : "This client will no longer be able to obtain new tokens"} <strong>{action.client.clientName}</strong>.</p>
       <div class="actions">
         <button class="primary" onclick={changeClient} disabled={saving}>{action.type === "rotate" ? "Rotate secret" : "Revoke client"}</button>
-        <button onclick={() => { action = undefined; saveError = undefined; void focusHeading(); }} disabled={saving}>Cancel</button>
+        <button onclick={back} disabled={saving}>Cancel</button>
       </div>
     </div>
   {:else if selected}
@@ -217,7 +253,7 @@
     </dl>
     <div class="section-heading">
       <h3>OAuth clients</h3>
-      <button class="primary" onclick={() => edit("client")} disabled={loadingClients || !!clientError || selected.status !== "active"}>Add client</button>
+      <button class="primary" onclick={() => selected && route.go("id", selected.id, "new-client")} disabled={loadingClients || !!clientError || selected.status !== "active"}>Add client</button>
     </div>
     <AsyncPanel loading={loadingClients} error={clientError} retry={() => selected && loadClients(selected)}>
       {#if clients.length === 0}<p class="empty">No clients for this service account yet.</p>{/if}
@@ -231,8 +267,8 @@
               <small>Scopes <code>{client.scopes.join(", ")}</code></small>
             </div>
             <div class="actions">
-              <button onclick={() => confirm("rotate", client)}>Rotate secret…</button>
-              <button onclick={() => confirm("revoke", client)}>Revoke…</button>
+              <button onclick={() => selected && route.go("id", selected.id, "rotate", client.clientId)}>Rotate secret…</button>
+              <button onclick={() => selected && route.go("id", selected.id, "revoke", client.clientId)}>Revoke…</button>
             </div>
           </li>
         {/each}
@@ -243,7 +279,7 @@
   <p>Manage machine identities for unattended jobs and integrations.</p>
   <div class="section-heading">
     <h2 tabindex="-1" bind:this={heading}>Accounts</h2>
-    <button class="primary" onclick={() => edit("account")} disabled={loading}>Add service account</button>
+    <button class="primary" onclick={() => route.go("new")} disabled={loading}>Add service account</button>
   </div>
   <AsyncPanel {loading} {error} retry={load}>
     {#if accounts.length === 0}<p class="empty">No service accounts yet.</p>{/if}
@@ -252,7 +288,7 @@
         <li>
           <div class="record-content"><strong>{account.displayName}</strong><small><code>{account.id}</code></small></div>
           <span class="badge" class:disabled={account.status === "disabled"}>{statusLabel[account.status]}</span>
-          <button onclick={() => open(account)} aria-label={'View ' + account.displayName}>View</button>
+          <a class="record-link" href={route.href("id", account.id)} onclick={(event) => route.follow(event, "id", account.id)} aria-label={'View ' + account.displayName}>View</a>
         </li>
       {/each}
     </ul>

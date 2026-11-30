@@ -242,17 +242,17 @@ function repositories(execute: Exec): IdentityRepositories {
       consume: (m, id, at) =>
         execute((db) => {
           const v = findArtifact(db, m, id);
-          if (v === null) return null;
+          if (v === null || v.consumedAt !== undefined) return null;
           const next = {
             ...v,
             consumedAt: at,
             updatedAt: at,
             version: v.version + 1,
           };
-          db.prepare(
-            "UPDATE oauth_artifacts SET json=?,consumed_at=?,updated_at=?,version=? WHERE model=? AND id=? AND version=?",
+          const result = db.prepare(
+            "UPDATE oauth_artifacts SET json=?,consumed_at=?,updated_at=?,version=? WHERE model=? AND id=? AND version=? AND consumed_at IS NULL",
           ).run(JSON.stringify(next), at, at, next.version, m, id, v.version);
-          return next;
+          return result.changes === 1 ? next : null;
         }),
       destroy: (m, id) =>
         execute(

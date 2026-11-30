@@ -23,6 +23,7 @@ import {
   type ClientConfig,
   MANAGEMENT_AUDIENCE,
   MANAGEMENT_SCOPES,
+  MANAGEMENT_CLIENT_IDS,
   managementResource,
   type IdentityServerConfig,
 } from "./config.js";
@@ -153,6 +154,7 @@ export const initializeIdentity = async (
             resource: managementResource(config.issuer),
             audience: MANAGEMENT_AUDIENCE,
             scopes: MANAGEMENT_SCOPES,
+            allowedClientIds: MANAGEMENT_CLIENT_IDS,
           },
           ...config.resources.map((resource) => ({
             name: resource.name,
@@ -174,7 +176,7 @@ export const initializeIdentity = async (
         nativeRedirectSchemes: config.nativeRedirectSchemes,
         secondFactor: secondFactor(
           directory.database,
-          material.secrets.csrfKey,
+          material.totpEncryptionKey,
         ),
         requireSecondFactor: config.requireSecondFactor,
         accessTokenTtlSeconds: config.accessTokenTtlSeconds,

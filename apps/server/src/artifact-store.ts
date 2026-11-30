@@ -103,12 +103,13 @@ export const artifactStore = (
   },
 
   async consume(model, id, consumedAt) {
-    await database.transaction(async (repositories) => {
-      await repositories.oauthArtifacts.consume(
+    return database.transaction(async (repositories) => {
+      const consumed = await repositories.oauthArtifacts.consume(
         model,
         id,
         consumedAt.toISOString(),
       );
+      return consumed !== null;
     });
   },
 

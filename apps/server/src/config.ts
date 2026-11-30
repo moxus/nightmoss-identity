@@ -289,6 +289,7 @@ export const MANAGEMENT_SCOPES = [
 /** Built-in public client for administrators (loopback redirect, any port). */
 export const ADMIN_CLI_CLIENT_ID = "nightmoss-identity-cli";
 export const ADMIN_WEB_CLIENT_ID = "nightmoss-identity-console";
+export const MANAGEMENT_CLIENT_IDS = [ADMIN_WEB_CLIENT_ID, ADMIN_CLI_CLIENT_ID] as const;
 export const adminCallbackUri = (issuer: string): string =>
   `${issuer}/admin/callback`;
 
@@ -419,7 +420,7 @@ export const loadConfig = (
     refreshTokenRetryGraceSeconds: integer(
       "IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS",
       environment.IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS,
-      30,
+      0,
       0,
       300,
     ),

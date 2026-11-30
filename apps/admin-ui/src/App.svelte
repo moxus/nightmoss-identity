@@ -18,7 +18,7 @@
     { id: "audit", label: "Audit", description: "Review administrative activity." },
   ] as const;
   type SectionId = (typeof sections)[number]["id"];
-  const readSection = () => sections.find(({ id }) => `#${id}` === location.hash)?.id ?? "overview";
+  const readSection = () => sections.find(({ id }) => `#${id}` === location.hash.split("/")[0])?.id ?? "overview";
   let section: SectionId = $state(readSection());
   const title = $derived(sections.find(({ id }) => id === section)?.label);
   let session: Session | undefined = $state();
@@ -26,13 +26,19 @@
   let failure: unknown = $state();
   let signingOut = $state(false);
   let logoutError: unknown = $state();
-  let heading: HTMLHeadingElement | undefined = $state();
+  let content: HTMLElement | undefined = $state();
 
   async function authenticate() {
     pending = true;
     failure = undefined;
     try {
       session = await request<Session>("session");
+      const returnTo = sessionStorage.getItem("admin-return-hash");
+      sessionStorage.removeItem("admin-return-hash");
+      if (!location.hash && returnTo?.startsWith("#")) {
+        history.replaceState(null, "", returnTo);
+        section = readSection();
+      }
     } catch (error) {
       if (!(error instanceof RequestError && error.status === 401)) failure = error;
     } finally {
@@ -68,7 +74,7 @@
     if (next === section) return;
     section = next;
     await tick();
-    heading?.focus({ preventScroll: true });
+    content?.querySelector("h1")?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
 
@@ -100,14 +106,16 @@
       {/each}
     </nav>
 
-    <main id="content" tabindex="-1">
+    <main id="content" tabindex="-1" bind:this={content}>
       {#if logoutError}<p class="notice error" role="alert">{errorMessage(logoutError)}</p>{/if}
+      {#if section !== "people"}
       <div class="page-heading">
-        <h1 tabindex="-1" bind:this={heading}>{section === "overview" ? "Identity administration" : section === "resources" ? "Protected resources" : title}</h1>
+        <h1 tabindex="-1">{section === "overview" ? "Identity administration" : section === "resources" ? "Protected resources" : title}</h1>
         {#if section === "overview"}
           <p>Manage access for people, applications, and automated services.</p>
         {/if}
       </div>
+      {/if}
 
       {#if section === "overview"}
         <h2>Manage access</h2>
@@ -140,7 +148,7 @@
     <h1>Identity administration</h1>
     <AsyncPanel loading={pending} error={failure} retry={authenticate}>
       <p>Sign in with an administrator account to continue.</p>
-      <a class="button primary" href="login">Sign in</a>
+      <a class="button primary" href="login" onclick={() => sessionStorage.setItem("admin-return-hash", location.hash)}>Sign in</a>
     </AsyncPanel>
   </main>
 {/if}

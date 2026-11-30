@@ -11,7 +11,10 @@
 - Passwords: Argon2id, 12 characters minimum. Sign-in is throttled per account
   and per address.
 - Second factor: TOTP with single-use recovery codes; seeds are encrypted with
-  a key that lives outside the database.
+  the dedicated key in `keys/totp-key.json`. Back up this file with the database.
+  On the first upgraded startup, keep the existing CSRF secret in place so the server
+  can preserve the encryption key for existing authenticators. Subsequent CSRF
+  rotation is independent of TOTP. Pending setups expire on a credential change.
 - Self-registration is off. When on, such clients are public, limited to
   `dynamicClientScopes`, and always shown a consent page.
 - Client metadata documents are fetched over HTTPS from public addresses
@@ -27,7 +30,8 @@
 - **Offline validation window.** APIs validate tokens without calling the
   provider, so revocation reaches them when the access token expires (default
   10 minutes). The provider's own Management API checks the account on every
-  request.
+  request, including requests with service-account tokens. Only the built-in
+  console and CLI can request or use management tokens.
 - **Resource access.** Identity checks a person’s resource assignment at authorization,
   code exchange and refresh. Each API enforces its own roles and object permissions.
 - **Every account can use every configured client.** There is no per-client

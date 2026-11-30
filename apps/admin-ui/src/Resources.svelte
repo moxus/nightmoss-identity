@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sectionNavigation } from "./navigation";
   import { onMount, tick } from "svelte";
   import ResourceAccess from "./ResourceAccess.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
@@ -6,6 +7,7 @@
 
   const idPattern = String.raw`[a-z][a-z0-9\-]{0,62}`;
 
+  const route = sectionNavigation("resources");
   let { api }: { api: AdminRequest } = $props();
   let resources: Resource[] = $state([]);
   let selected: Resource | undefined = $state();
@@ -60,13 +62,8 @@
       error = reason;
     } finally {
       loading = false;
+      restore();
     }
-  }
-
-  function open(resource: Resource) {
-    selected = resource;
-    notice = "";
-    void focusHeading();
   }
 
   function edit() {
@@ -87,11 +84,8 @@
   }
 
   function back() {
-    selected = undefined;
-    editor = false;
-    notice = "";
-    saveError = undefined;
-    void focusHeading();
+    if (editor && selected) route.up("id", selected.name);
+    else route.up();
   }
 
   function addScope() {
@@ -114,6 +108,7 @@
       scopeInput?.focus();
       return;
     }
+    const origin = location.href;
     saving = true;
     saveError = undefined;
     const body = {
@@ -128,25 +123,44 @@
       const saved = previous
         ? await api<Resource>(`resources/${segment(previous.name)}`, { method: "PATCH", body: { ...body, version: previous.version } })
         : await api<Resource>("resources", { method: "POST", body: { ...body, name: name.trim() } });
+      if (location.href !== origin) return;
       resources = previous
         ? resources.map((item) => item.name === saved.name ? saved : item)
         : [...resources, saved];
+      route.replace();
       selected = undefined;
       editor = false;
       notice = previous ? "Resource policy updated." : "Endpoint registered.";
       void focusHeading();
     } catch (reason) {
-      saveError = reason;
+      if (location.href === origin) saveError = reason;
     } finally {
       saving = false;
     }
   }
 
+  function restore() {
+    const path = route.parts();
+    if (!path || loading || error) return;
+    selected = path[0] === "id" ? resources.find(item => item.name === path[1]) : undefined;
+    notice = "";
+    saveError = undefined;
+    editor = false;
+
+    if (path.length === 1 && path[0] === "new") return edit();
+    if (selected && path.length === 3 && path[2] === "edit" && selected.source === "managed") return edit();
+    if (selected && path.length !== 2) route.replace("id", selected.name);
+    if (!selected && path.length) route.replace();
+    void focusHeading();
+  }
+
   onMount(() => { void load(); });
 </script>
 
+<svelte:window onhashchange={restore} />
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← Registrations</button>
+  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Registrations"}</button>
   <h1 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit resource policy" : "Add an existing endpoint") : selected?.name}</h1>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
@@ -217,13 +231,13 @@
         </tbody>
       </table>
     </div>
-    {#if selected.source === "managed"}<button class="primary more" onclick={edit}>Edit policy</button>{/if}
+    {#if selected.source === "managed"}<button class="primary more" onclick={() => selected ? route.go("id", selected.name, "edit") : route.go("new")}>Edit policy</button>{/if}
   {/if}
 {:else}
   <p>Choose which existing APIs and MCP endpoints Nightmoss Identity can issue tokens for.</p>
   <div class="section-heading">
     <h2 tabindex="-1" bind:this={heading}>Registered endpoints</h2>
-    <button class="primary" onclick={edit} disabled={loading}>Add endpoint</button>
+    <button class="primary" onclick={() => selected ? route.go("id", selected.name, "edit") : route.go("new")} disabled={loading}>Add endpoint</button>
   </div>
   <AsyncPanel {loading} {error} retry={load}>
     {#if resources.length === 0}<p class="empty">No protected resources registered.</p>{/if}
@@ -233,7 +247,7 @@
         <li>
           <div class="record-content"><strong>{item.name}</strong><small><code>{item.resource}</code></small></div>
           <span class="badge">{sourceLabel[item.source]}</span>
-          <button onclick={() => open(item)} aria-label={'View registration for ' + item.name}>View registration</button>
+          <a class="record-link" href={route.href("id", item.name)} onclick={(event) => route.follow(event, "id", item.name)} aria-label={'View registration for ' + item.name}>View registration</a>
         </li>
       {/each}
     </ul>

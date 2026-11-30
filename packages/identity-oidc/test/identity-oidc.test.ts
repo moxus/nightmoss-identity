@@ -757,35 +757,10 @@ test("ChatGPT CIMD choices use public PKCE and rotate resource tokens", async (t
   const rotatedRefreshToken = String(rotated.json().refresh_token);
   assert.notEqual(rotatedRefreshToken, initialRefreshToken);
 
-  // Simulate a lost rotation response: the client retries the predecessor.
-  const recovered = await refresh(initialRefreshToken);
-  assert.equal(recovered.statusCode, 200, recovered.body);
-  const recoveredRefreshToken = String(recovered.json().refresh_token);
-  assert.notEqual(recoveredRefreshToken, initialRefreshToken);
-
-  // Near-concurrent refreshes of one token are serialized: the second is the
-  // single permitted retry instead of racing into grant revocation.
-  const concurrent = await Promise.all([
-    refresh(recoveredRefreshToken),
-    refresh(recoveredRefreshToken),
-  ]);
-  assert.deepEqual(
-    concurrent.map((response) => response.statusCode),
-    [200, 200],
-  );
-  const afterConcurrentRetry = await refresh(
-    String(concurrent[1]?.json().refresh_token),
-  );
-  assert.equal(afterConcurrentRetry.statusCode, 200, afterConcurrentRetry.body);
-
-  // The retry allowance is one-use. Any further replay is treated as theft of
-  // the refresh token and ends the whole grant, including its newest token.
-  const replay = await refresh(recoveredRefreshToken);
+  const replay = await refresh(initialRefreshToken);
   assert.equal(replay.statusCode, 400, replay.body);
   assert.equal(replay.json().error, "invalid_grant");
-  const revoked = await refresh(
-    String(afterConcurrentRetry.json().refresh_token),
-  );
+  const revoked = await refresh(rotatedRefreshToken);
   assert.equal(revoked.statusCode, 400, revoked.body);
   assert.equal(revoked.json().error, "invalid_grant");
 });

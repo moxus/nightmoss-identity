@@ -38,6 +38,7 @@ interface RegistryManagement {
 }
 
 export interface IdentityManagementApiOptions {
+  readonly allowedClientIds?: readonly string[];
   readonly registry?: RegistryManagement;
   readonly users: IdentityUserLifecycleService;
   readonly serviceAccounts?: ServiceAccountService;
@@ -905,6 +906,8 @@ async function requireToken(
       ? options.authorizeBrowserRequest(request)
       : options.accessTokens.validateBearer(request.headers.authorization)
   );
+  if (options.allowedClientIds && !options.allowedClientIds.includes(principal.clientId))
+    throw new IdentityApiError(403, "forbidden", "Client is not authorized for the management API");
   consumePrincipalQuota(request, principal.subject);
   requireScopes(principal, [scope]);
   return principal;

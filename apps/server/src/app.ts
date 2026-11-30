@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { createAdminSessions } from "./admin-session.js";
 import {
   MANAGEMENT_AUDIENCE,
+  MANAGEMENT_CLIENT_IDS,
   type IdentityServerConfig,
 } from "./config.js";
 import { createLiveAccountAccessTokenValidator } from "./directory.js";
@@ -101,6 +102,7 @@ export const buildServer = async (
         ? {}
         : { serviceAccounts: identity.serviceAccounts }),
       accessTokens,
+      allowedClientIds: MANAGEMENT_CLIENT_IDS,
       authorizeBrowserRequest: adminSessions.authorizeRequest,
     });
 

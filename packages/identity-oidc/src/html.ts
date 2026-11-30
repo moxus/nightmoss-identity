@@ -38,8 +38,6 @@ export const loginPage = (input: {
   readonly csrf: string;
   readonly login?: string;
   readonly error?: string;
-  /** Offers to set up an authenticator app after this sign-in. */
-  readonly offerSecondFactor?: boolean;
 }): string =>
   layout(
     "Sign in",
@@ -51,7 +49,6 @@ export const loginPage = (input: {
     <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">
     <label>Login <input name="login" autocomplete="username" required value="${escapeHtml(input.login ?? "")}"></label>
     <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
-    ${input.offerSecondFactor === true ? `<label class="inline"><input type="checkbox" name="enroll" value="on"> Set up two-step verification after signing in</label>` : ""}
     <div class="actions"><button type="submit">Sign in</button></div>
   </form>`,
   );
@@ -63,6 +60,24 @@ export const throttledPage = (): string =>
   <h1>Too many attempts</h1>
   <p class="error" role="alert">There were too many failed sign-in attempts. Wait 15 minutes and try again.</p>`,
   );
+
+export const accountSignInPage = (input: {
+  readonly action: string;
+  readonly csrf: string;
+  readonly ticket: string;
+  readonly login: string;
+}): string =>
+  layout("Continue sign-in", `
+  <h1>Continue sign-in</h1>
+  <p>Account: <strong>${escapeHtml(input.login)}</strong></p>
+  <form method="post" action="${escapeHtml(input.action)}">
+    <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">
+    <input type="hidden" name="ticket" value="${escapeHtml(input.ticket)}">
+    <div class="actions">
+      <button type="submit" name="choice" value="continue">Continue</button>
+      <button type="submit" class="secondary" name="choice" value="enroll">Set up two-step verification</button>
+    </div>
+  </form>`);
 
 export const secondFactorPage = (input: {
   readonly action: string;

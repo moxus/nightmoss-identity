@@ -21,11 +21,13 @@ export interface IdentitySecondFactor {
   beginEnrollment(
     accountId: string,
     login: string,
+    authenticationVersion?: number,
   ): Promise<{ readonly secret: string; readonly uri: string }>;
   /** Returns one-time recovery codes, or null when the code was wrong. */
   confirmEnrollment(
     accountId: string,
     code: string,
+    authenticationVersion?: number,
   ): Promise<readonly string[] | null>;
   /** Accepts a current code or an unused recovery code exactly once. */
   verify(accountId: string, code: string): Promise<boolean>;
@@ -55,7 +57,8 @@ export interface OidcArtifactStore {
   find(model: string, id: string): Promise<OidcArtifact | null>;
   findByUserCode(model: string, userCode: string): Promise<OidcArtifact | null>;
   findByUid(model: string, uid: string): Promise<OidcArtifact | null>;
-  consume(model: string, id: string, consumedAt: Date): Promise<void>;
+  /** Only the first consumer succeeds. Return false or throw for a missing or spent row. */
+  consume(model: string, id: string, consumedAt: Date): Promise<boolean | void>;
   destroy(model: string, id: string): Promise<void>;
   revokeByGrantId(model: string, grantId: string): Promise<void>;
   /**
@@ -69,6 +72,7 @@ export interface OidcArtifactStore {
 export interface IdentityResourceServer {
   /** Operator-provided name and permission descriptions shown during consent. */
   readonly name?: string;
+  readonly allowedClientIds?: readonly string[];
   readonly scopeDescriptions?: Readonly<Record<string, string>>;
   /** Exact RFC 8707 resource parameter accepted from clients. */
   readonly resource: string;
@@ -102,11 +106,7 @@ export interface IdentityOidcOptions {
   readonly listManagedResources?: () => Promise<readonly IdentityResourceServer[]>;
   readonly accessTokenTtlSeconds?: number;
   readonly refreshTokenTtlSeconds?: number;
-  /**
-   * One-use recovery window for a just-rotated refresh token. This absorbs a
-   * lost token response or a near-concurrent retry without keeping the
-   * predecessor generally reusable.
-   */
+  /** @deprecated Accepted for compatibility. Refresh tokens are always single-use. */
   readonly refreshTokenRetryGraceSeconds?: number;
   readonly allowDynamicRegistration?: boolean;
   /** Enables Client ID Metadata Document clients. Defaults to true. */

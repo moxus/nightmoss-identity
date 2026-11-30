@@ -1,4 +1,3 @@
-import { hkdfSync } from "node:crypto";
 import {
   identityId,
   type IdentityDatabaseAdapter,
@@ -29,6 +28,7 @@ export const accountDirectory = (
         login: principal.login,
         displayName: principal.displayName,
         status: "active",
+        authenticationVersion: principal.authenticationVersion,
       };
     } catch (error) {
       if (
@@ -66,27 +66,19 @@ export const accountDirectory = (
  */
 export const secondFactor = (
   database: IdentityDatabaseAdapter,
-  secret: string,
+  encryptionKey: Buffer,
 ): IdentitySecondFactor => {
   const totp = createTotpService(database, {
-    encryptionKey: Buffer.from(
-      hkdfSync(
-        "sha256",
-        Buffer.from(secret, "utf8"),
-        Buffer.alloc(0),
-        "nightmoss-totp-secret-v1",
-        32,
-      ),
-    ),
+    encryptionKey,
     issuerName: "Nightmoss",
   });
   const user = (id: string) => identityId<"user">(id);
   return {
     isEnrolled: (accountId) => totp.isEnrolled(user(accountId)),
-    beginEnrollment: (accountId, login) =>
-      totp.beginEnrollment(user(accountId), login),
-    confirmEnrollment: (accountId, code) =>
-      totp.confirmEnrollment(user(accountId), code),
+    beginEnrollment: (accountId, login, version) =>
+      totp.beginEnrollment(user(accountId), login, version),
+    confirmEnrollment: (accountId, code, version) =>
+      totp.confirmEnrollment(user(accountId), code, version),
     verify: (accountId, code) => totp.verify(user(accountId), code),
   };
 };
@@ -103,11 +95,10 @@ export const createLiveAccountAccessTokenValidator = (
   const requireLiveAccount = async (
     principal: AccessTokenPrincipal,
   ): Promise<AccessTokenPrincipal> => {
-    // Service accounts are checked through their client registration.
-    if (principal.subject.startsWith("svc_")) return principal;
     const account = await accounts.findAccountById(principal.subject);
     if (
       account === null ||
+      (principal.subject.startsWith("svc_") && principal.authenticationVersion === undefined) ||
       (principal.authenticationVersion !== undefined &&
         principal.authenticationVersion !== account.authenticationVersion)
     )
