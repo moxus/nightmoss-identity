@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import type { LoginBranding } from "@nightmoss-identity/http-kit/identity-page";
+import { readFileSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 export class ConfigurationError extends Error {
   public constructor(message: string) {
@@ -53,6 +54,7 @@ export interface IdentityServerConfig {
   readonly bootstrapTokenHash?: string;
   readonly resources: readonly ResourceConfig[];
   readonly clients: readonly ClientConfig[];
+  readonly loginBranding?: ReadonlyMap<string, LoginBranding>;
   readonly allowDynamicRegistration: boolean;
   readonly allowClientMetadataDocuments: boolean;
   readonly clientMetadataHosts: readonly string[];
@@ -279,6 +281,35 @@ export const parseClients = (value: unknown): ClientConfig[] => {
   });
 };
 
+function loadBranding(value: unknown, directory: string): Map<string, LoginBranding> {
+  const result = new Map<string, LoginBranding>();
+  for (const [clientId, raw] of Object.entries(object(value, "loginBranding"))) {
+    const where = `loginBranding[${JSON.stringify(clientId)}]`;
+    const entry = object(raw, where);
+    known(entry, ["accentColor", "logoAsset"], where);
+    const { accentColor, logoAsset } = entry;
+    if (accentColor !== undefined && (typeof accentColor !== "string" || !/^#[0-9a-f]{6}$/iu.test(accentColor)))
+      throw new ConfigurationError(`${where}.accentColor must be a six-digit hex color`);
+    let logoPng: Buffer | undefined;
+    if (logoAsset !== undefined) {
+      if (typeof logoAsset !== "string" || !/^[a-z0-9][a-z0-9._-]*\.png$/iu.test(logoAsset))
+        throw new ConfigurationError(`${where}.logoAsset must be a PNG filename beside the configuration file`);
+      const path = resolve(directory, logoAsset);
+      const info = statSync(path, { throwIfNoEntry: false });
+      if (!info?.isFile() || info.size > 64 * 1024)
+        throw new ConfigurationError(`${where}.logoAsset must be an existing PNG file of at most 64 KiB`);
+      logoPng = readFileSync(path);
+      if (!logoPng.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")))
+        throw new ConfigurationError(`${where}.logoAsset lacks a PNG signature`);
+    }
+    result.set(clientId, {
+      ...(accentColor === undefined ? {} : { accentColor }),
+      ...(logoPng === undefined ? {} : { logoPng }),
+    });
+  }
+  return result;
+}
+
 /** Path of the Identity Management API below the issuer. */
 export const managementResource = (issuer: string): string => `${issuer}/v1`;
 export const MANAGEMENT_AUDIENCE = "identity-management";
@@ -307,6 +338,7 @@ export const loadConfig = (
   const dataDirectory = resolve(environment.IDENTITY_DATA_DIR ?? ".data");
 
   let file: Record<string, unknown> = {};
+  let loginBranding: Map<string, LoginBranding> | undefined;
   const configFile = environment.IDENTITY_CONFIG_FILE;
   if (configFile !== undefined && configFile !== "") {
     let parsed: unknown;
@@ -318,7 +350,8 @@ export const loadConfig = (
       );
     }
     file = object(parsed, "IDENTITY_CONFIG_FILE");
-    known(file, ["resources", "clients"], "IDENTITY_CONFIG_FILE");
+    known(file, ["resources", "clients", "loginBranding"], "IDENTITY_CONFIG_FILE");
+    if (file.loginBranding !== undefined) loginBranding = loadBranding(file.loginBranding, dirname(configFile));
   }
 
   const adapter = environment.IDENTITY_STORAGE ?? "sqlite";
@@ -384,6 +417,7 @@ export const loadConfig = (
       : { bootstrapTokenHash }),
     resources: parseResources(file.resources),
     clients: parseClients(file.clients),
+    ...(loginBranding === undefined ? {} : { loginBranding }),
     // Off by default: a general-purpose provider should not accept clients
     // from the internet unless the operator needs it (for example for MCP).
     allowDynamicRegistration: boolean(

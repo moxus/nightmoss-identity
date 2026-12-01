@@ -66,6 +66,8 @@ exists for obtaining such a token.
 | `GET /v1/users`, `POST /v1/users` | List and create people |
 | `GET` / `PATCH /v1/users/{id}` | Read, rename |
 | `POST /v1/users/{id}/disable`, `/reenable`, `/recovery` | Lifecycle |
+| `GET`, `PUT`, `DELETE /v1/users/{id}/administrator` | Read, grant, or revoke administrator authority. The last active administrator is protected. |
+| `GET`, `PUT`, `DELETE /v1/application-branding?clientId=…` | Read effective branding, replace it, or restore configuration defaults. See [configuration](configuration.md#app-specific-login-branding). |
 | `GET /v1/audit` | Audit log. Use `order=desc` for newest first. |
 | `GET` / `POST /v1/resources` | List protected resources or register an existing endpoint |
 | `PATCH /v1/resources/{name}` | Update a managed resource and its scope policy |

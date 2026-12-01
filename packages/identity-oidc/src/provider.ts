@@ -629,7 +629,7 @@ const formActionSource = (uri: string): string => {
     : parsed.protocol;
 };
 
-const securityHeaders = (issuer: string, redirectUri?: string) => {
+const securityHeaders = (issuer: string, redirectUri?: string, hasLogo = false) => {
   const formActionSources = new Set([formActionSource(issuer)]);
   if (redirectUri !== undefined) {
     formActionSources.add(formActionSource(redirectUri));
@@ -638,6 +638,7 @@ const securityHeaders = (issuer: string, redirectUri?: string) => {
     "cache-control": "no-store",
     "content-security-policy":
       "default-src 'none'; style-src 'unsafe-inline'; " +
+      (hasLogo ? "img-src data:; " : "") +
       `form-action ${[...formActionSources].join(" ")}; ` +
       "base-uri 'none'; frame-ancestors 'none'",
     "referrer-policy": "no-referrer",
@@ -652,6 +653,7 @@ export const createIdentityOidcRuntime = (
   inputOptions: IdentityOidcOptions,
 ): IdentityOidcRuntime => {
   const options = normalizeOptions(inputOptions);
+  const loginBranding = inputOptions.findLoginBranding ?? ((id: string) => inputOptions.loginBranding?.get(id));
   // `email` is available to configured clients only: self-registered clients
   // are limited to the scopes listed further down.
   const scopes = new Set(["openid", "profile", "email", "offline_access"]);
@@ -1275,6 +1277,7 @@ export const createIdentityOidcRuntime = (
             request.raw,
             reply.raw,
           )) as unknown as InteractionDetails;
+          const branding = await loginBranding(details.params.client_id);
           const client = await provider.Client.find(details.params.client_id);
           if (client === undefined)
             return reply.code(400).send("Unknown client");
@@ -1293,12 +1296,13 @@ export const createIdentityOidcRuntime = (
               ? registeredRedirects[0]
               : undefined);
           reply
-            .headers(securityHeaders(options.issuer, redirectTarget))
+            .headers(securityHeaders(options.issuer, redirectTarget, !!branding?.logoPng))
             .type("text/html; charset=utf-8");
 
           if (details.prompt.name === "login") {
             return reply.send(
               loginPage({
+                branding,
                 action: `${interactionRoot}/${encodeURIComponent(details.uid)}/login`,
                 clientName,
                 csrf,
@@ -1340,6 +1344,7 @@ export const createIdentityOidcRuntime = (
             }
             return reply.send(
               consentPage({
+                branding,
                 action: `${interactionRoot}/${encodeURIComponent(details.uid)}/confirm`,
                 abortUrl: `${interactionRoot}/${encodeURIComponent(details.uid)}/abort`,
                 clientName,
@@ -1452,6 +1457,7 @@ export const createIdentityOidcRuntime = (
               request.raw,
               reply.raw,
             )) as unknown as InteractionDetails;
+            const branding = await loginBranding(details.params.client_id);
             if (details.prompt.name !== "login")
               return reply.code(400).send("Login is not expected");
             const login = stringField(values.login);
@@ -1468,10 +1474,10 @@ export const createIdentityOidcRuntime = (
                 reason: "throttled",
               });
               return reply
-                .headers(securityHeaders(options.issuer))
+                .headers(securityHeaders(options.issuer, undefined, !!branding?.logoPng))
                 .type("text/html; charset=utf-8")
                 .code(429)
-                .send(throttledPage());
+                .send(throttledPage(branding));
             }
             const account = await accounts.authenticatePassword(
               login,
@@ -1499,11 +1505,12 @@ export const createIdentityOidcRuntime = (
                 details.params.client_id,
               );
               return reply
-                .headers(securityHeaders(options.issuer))
+                .headers(securityHeaders(options.issuer, undefined, !!branding?.logoPng))
                 .type("text/html; charset=utf-8")
                 .code(401)
                 .send(
                   loginPage({
+                    branding,
                     action: `${interactionRoot}/${encodeURIComponent(uid)}/login`,
                     clientName:
                       client?.clientName ?? client?.clientId ?? "OAuth client",
@@ -1522,6 +1529,7 @@ export const createIdentityOidcRuntime = (
             if (secondFactor !== undefined) {
               const proof = { accountId: account.id, login, authenticationVersion: account.authenticationVersion ?? 0 };
               const page = {
+                branding,
                 csrf: csrfToken(options.csrfKey, uid, cookie),
                 ticket: secondFactorTicket(
                   options.csrfKey,
@@ -1550,7 +1558,7 @@ export const createIdentityOidcRuntime = (
                     });
               return reply
                   .headers(
-                    securityHeaders(options.issuer, details.params.redirect_uri),
+                    securityHeaders(options.issuer, details.params.redirect_uri, !!branding?.logoPng),
                   )
                   .type("text/html; charset=utf-8")
                   .send(html);
@@ -1579,6 +1587,7 @@ export const createIdentityOidcRuntime = (
             request.raw,
             reply.raw,
           )) as unknown as InteractionDetails;
+          const branding = await loginBranding(details.params.client_id);
           const proof = readSecondFactorTicket(
             options.csrfKey,
             stage,
@@ -1606,12 +1615,14 @@ export const createIdentityOidcRuntime = (
             code: stringField(values.code).slice(0, 32),
             secondFactor: options.secondFactor,
             page: {
+              branding,
               csrf: csrfToken(options.csrfKey, uid, cookie),
               ticket: stringField(values.ticket),
             },
             headers: securityHeaders(
               options.issuer,
               details.params.redirect_uri,
+              !!branding?.logoPng,
             ),
           };
         };
@@ -1671,7 +1682,7 @@ export const createIdentityOidcRuntime = (
                 .code(blocked ? 429 : 401)
                 .send(
                   blocked
-                    ? throttledPage()
+                    ? throttledPage(step.page.branding)
                     : secondFactorPage({
                         ...step.page,
                         action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor`,
@@ -1714,6 +1725,7 @@ export const createIdentityOidcRuntime = (
               );
             return reply.send(
               recoveryCodesPage({
+                branding: step.page.branding,
                 csrf: step.page.csrf,
                 ticket: secondFactorTicket(
                   options.csrfKey,

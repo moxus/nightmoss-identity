@@ -735,16 +735,16 @@ const signIn = async (
   return { page, response };
 };
 
-const beginAuthorization = async (app: FastifyInstance) => {
-  const registered = await register(app, {
+const beginAuthorization = async (app: FastifyInstance, configuredId?: string) => {
+  const clientId = configuredId ?? String((await register(app, {
     redirect_uris: ["https://client.example/callback"],
     application_type: "web",
-  });
+  })).json().client_id);
   const cookies = jar();
   const first = await app.inject({
     method: "GET",
     url: authorizationUrl({
-      client_id: String(registered.json().client_id),
+      client_id: clientId,
       redirect_uri: "https://client.example/callback",
       scope: "app:read",
       resource: MCP,
@@ -807,12 +807,52 @@ test("repeated failures throttle an account except in a browser that signed in b
   assert.equal(ownerAgain.statusCode, 303, ownerAgain.body);
 });
 
+const brandedClients = ["wiki", "orders"].map((client_id) => ({
+  client_id,
+  redirect_uris: ["https://client.example/callback"],
+  token_endpoint_auth_method: "none" as const,
+}));
+
+test("interaction pages isolate operator-assigned branding by client ID", async (t) => {
+  const app = await start(t, new InMemoryOidcArtifactStore(), {
+    staticClients: brandedClients,
+    loginBranding: new Map([
+      ["wiki", { accentColor: "#215644", logoPng: Buffer.from("test") }],
+      ["orders", { accentColor: "#ffee00" }],
+    ]),
+  });
+  const [wiki, orders, unbranded] = await Promise.all([
+    beginAuthorization(app, "wiki"), beginAuthorization(app, "orders"), beginAuthorization(app),
+  ]);
+  for (const [interaction, color] of [[wiki, "#215644"], [orders, "#ffee00"], [unbranded, undefined]] as const) {
+    const { response, page } = await signIn(app, interaction.cookies, interaction.loginUrl, {
+      password: "incorrect", client_id: "wiki", accentColor: "#adbeef",
+    });
+    assert.equal(response.statusCode, 401);
+    for (const html of [response, page]) {
+      assert.equal(html.body.includes("--primary: #215644"), color === "#215644");
+      assert.equal(html.body.includes("--primary: #ffee00"), color === "#ffee00");
+      assert.equal(html.body.includes('src="data:image/png;base64,dGVzdA=="'), interaction === wiki);
+      assert.equal(String(html.headers["content-security-policy"]).includes("img-src data:"), interaction === wiki);
+      assert.ok(!html.body.includes("#adbeef"));
+      if (color) assert.ok(html.body.includes(color === "#ffee00" ? "--on-primary: #000" : "--on-primary: #fff"));
+    }
+  }
+  const consent = await reachConsent(app, authorizationUrl({
+    client_id: "wiki", redirect_uri: "https://client.example/callback", scope: "openid",
+  }));
+  assert.match(consent.page.body, /Authorize access/u);
+  assert.match(consent.page.body, /--primary: #215644/u);
+});
+
 test("an enrolled second factor is required and can be set up during login", async (t) => {
   let authenticationVersion = 0;
   const enrolled = new Set<string>();
   const pending = new Set<string>();
   const events: IdentityOidcAuditEvent[] = [];
   const app = await start(t, new InMemoryOidcArtifactStore(), {
+    staticClients: brandedClients,
+    loginBranding: new Map([["wiki", { accentColor: "#215644" }]]),
     audit: (event) => events.push(event),
     secondFactor: {
       isEnrolled: async (accountId) => enrolled.has(accountId),
@@ -853,13 +893,13 @@ test("an enrolled second factor is required and can be set up during login", asy
       }).toString(),
     });
 
-  const expired = await beginAuthorization(app);
+  const expired = await beginAuthorization(app, "wiki");
   const oldPassword = await signIn(app, expired.cookies, expired.loginUrl, {});
   authenticationVersion++;
   const stale = await post(expired.cookies, `${expired.loginUrl}/second-factor/choice`, oldPassword.response.body, { choice: "continue" });
   assert.equal(stale.statusCode, 400, stale.body);
 
-  const normal = await beginAuthorization(app);
+  const normal = await beginAuthorization(app, "wiki");
   const prompt = await signIn(app, normal.cookies, normal.loginUrl, {});
   assert.doesNotMatch(prompt.page.body, /name="enroll"|Set up two-step verification/u);
   assert.match(prompt.response.body, /admin@example.test/u);
@@ -867,7 +907,7 @@ test("an enrolled second factor is required and can be set up during login", asy
   assert.equal(continued.statusCode, 303, continued.body);
   assert.equal(pending.size, 0);
 
-  const first = await beginAuthorization(app);
+  const first = await beginAuthorization(app, "wiki");
   const firstPassword = await signIn(app, first.cookies, first.loginUrl, {});
   const opted = { response: await post(first.cookies, `${first.loginUrl}/second-factor/choice`, firstPassword.response.body, { choice: "enroll" }) };
   assert.equal(opted.response.statusCode, 200, opted.response.body);
@@ -877,6 +917,7 @@ test("an enrolled second factor is required and can be set up during login", asy
   const setup = await post(first.cookies, `${first.loginUrl}/second-factor/enroll`, opted.response.body, { code: "111111" });
   assert.equal(setup.statusCode, 200, setup.body);
   assert.match(setup.body, /AAAAA-BBBBB/u);
+  for (const page of [prompt.response, opted.response, wrongSetup, setup]) assert.match(page.body, /--primary: #215644/u);
   // The password-step ticket is not accepted where full verification is needed.
   const skipped = await post(first.cookies, `${first.loginUrl}/second-factor/continue`, opted.response.body, {});
   assert.equal(skipped.statusCode, 400, skipped.body);
@@ -884,7 +925,7 @@ test("an enrolled second factor is required and can be set up during login", asy
   assert.equal(done.statusCode, 303, done.body);
 
   // From now on the password alone does not complete a login.
-  const second = await beginAuthorization(app);
+  const second = await beginAuthorization(app, "wiki");
   const password = await signIn(app, second.cookies, second.loginUrl, {});
   assert.equal(password.response.statusCode, 200, password.response.body);
   assert.match(password.response.body, /Two-step verification/u);
@@ -895,6 +936,7 @@ test("an enrolled second factor is required and can be set up during login", asy
   const foreign = await post(second.cookies, `${second.loginUrl}/second-factor`, opted.response.body, { code: "222222" });
   assert.notEqual(foreign.statusCode, 303);
   const wrong = await post(second.cookies, `${second.loginUrl}/second-factor`, password.response.body, { code: "999999" });
+  assert.match(wrong.body, /--primary: #215644/u);
   assert.equal(wrong.statusCode, 401, wrong.body);
   assert.ok(
     events.some(
@@ -907,7 +949,7 @@ test("an enrolled second factor is required and can be set up during login", asy
   assert.equal(right.statusCode, 303, right.body);
 
   // Five wrong codes block the second step for the account.
-  const third = await beginAuthorization(app);
+  const third = await beginAuthorization(app, "wiki");
   const again = await signIn(app, third.cookies, third.loginUrl, {});
   for (let index = 0; index < 5; index += 1) {
     const guess = await post(third.cookies, `${third.loginUrl}/second-factor`, again.response.body, { code: "123456" });

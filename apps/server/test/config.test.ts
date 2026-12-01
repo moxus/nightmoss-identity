@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { temporaryDirectory } from "./support.js";
 import { test } from "node:test";
 import { ConfigurationError, loadConfig } from "../src/config.js";
 
@@ -68,4 +71,18 @@ test("invalid configuration is rejected with a clear error", () => {
   for (const [file, environment] of invalid)
     assert.throws(() => load(file, environment), ConfigurationError, JSON.stringify(file));
   assert.throws(() => loadConfig({}), ConfigurationError);
+});
+
+test("operator branding loads local PNGs relative to the config file", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const filename = join(directory, "identity.json");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=", "base64");
+  await writeFile(join(directory, "wiki.png"), png);
+  await writeFile(filename, JSON.stringify({ loginBranding: { wiki: { accentColor: "#215644", logoAsset: "wiki.png" } } }));
+  const config = loadConfig({ IDENTITY_ISSUER: "https://id.example.test", IDENTITY_CONFIG_FILE: filename });
+  assert.deepEqual(config.loginBranding?.get("wiki"), { accentColor: "#215644", logoPng: png });
+  for (const entry of [
+    { accentColor: "#fff; color:red" }, { logoAsset: "../wiki.png" },
+    { logoAsset: "https://example.test/wiki.png" }, { css: "body{}" }, { logoAsset: "missing.png" },
+  ]) assert.throws(() => load({ loginBranding: { wiki: entry } }), ConfigurationError);
 });

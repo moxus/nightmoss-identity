@@ -1,3 +1,4 @@
+import type { LoginBranding } from "@nightmoss-identity/http-kit/identity-page";
 import type { AdapterPayload, ClientMetadata, JWKS } from "oidc-provider";
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -98,6 +99,8 @@ export interface IdentityOidcOptions {
   /** Separate high-entropy key for interaction form CSRF tokens. */
   readonly interactionCsrfKey: string;
   readonly resources: readonly IdentityResourceServer[];
+  readonly findLoginBranding?: (clientId: string) => Promise<LoginBranding | undefined>;
+  readonly loginBranding?: ReadonlyMap<string, LoginBranding>;
   readonly staticClients?: readonly ClientMetadata[];
   readonly findManagedClient?: (id: string) => Promise<ClientMetadata | undefined>;
   /** Live human entitlement for this resource indicator. Machine credentials use their own binding. */

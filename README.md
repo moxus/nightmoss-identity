@@ -7,6 +7,10 @@ Node.js process, SQLite by default, no Java, no external services.
 It started as the identity part of the Nightmoss CMS and lives here as a
 standalone server that any application can use.
 
+## API-first architecture
+
+Every product feature must have a documented HTTP API. The console, CLI, and configuration file may provide additional ways to use it. A feature is complete when an integration test exercises its HTTP contract, including authorization and the resulting behavior. Reuse the same service for each entry point. Deployment-wide security policies, including token lifetimes, required MFA, and dynamic client registration, belong in deployment configuration.
+
 ## What it does
 
 | Need | How |

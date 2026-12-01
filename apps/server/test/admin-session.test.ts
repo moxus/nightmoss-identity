@@ -163,14 +163,18 @@ test("console rejects non-administrators and existing sessions after administrat
   assert.equal(rejected.statusCode, 403, rejected.body);
   assert.equal((await client.request("/admin/session")).statusCode, 401);
 
-  await lifecycle.assignAdministrator({ actorId: admin.id, userId: pending.user.id });
+  const headers = { authorization: `Bearer ${await administratorToken(harness)}` };
+  const url = `/v1/users/${pending.user.id}/administrator`;
+  assert.equal((await harness.app.inject({ method: "PUT", url })).statusCode, 401);
+  assert.deepEqual((await harness.app.inject({ url, headers })).json(), { administrator: false });
+  assert.equal((await harness.app.inject({ method: "PUT", url, headers })).statusCode, 204);
   const approved = await client.request(await client.signIn(credentials));
   assert.equal(approved.statusCode, 302, approved.body);
   assert.equal((await client.request("/admin/session")).statusCode, 200);
-  await lifecycle.revokeAdministrator({ actorId: admin.id, userId: pending.user.id });
+  assert.equal((await harness.app.inject({ method: "DELETE", url, headers })).statusCode, 204);
   assert.equal((await client.request("/admin/session")).statusCode, 401);
   assert.equal((await client.request("/v1/users")).statusCode, 401);
-  await lifecycle.assignAdministrator({ actorId: admin.id, userId: pending.user.id });
+  assert.equal((await harness.app.inject({ method: "PUT", url, headers })).statusCode, 204);
   assert.equal((await client.request("/admin/session")).statusCode, 401);
 });
 

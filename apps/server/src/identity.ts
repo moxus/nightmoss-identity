@@ -131,6 +131,13 @@ export const initializeIdentity = async (
         jwks: material.jwks,
         cookieKeys: material.secrets.cookieKeys,
         interactionCsrfKey: material.secrets.csrfKey,
+        findLoginBranding: async (id) => {
+          const { accentColor, logoPngBase64 } = await directory.registry.applicationBranding(id);
+          return {
+            ...(accentColor === undefined ? {} : { accentColor }),
+            ...(logoPngBase64 === undefined ? {} : { logoPng: Buffer.from(logoPngBase64, "base64") }),
+          };
+        },
         staticClients: [
           { ...issuerClientMetadata(adminWebClient(config.issuer)), grant_types: ["authorization_code"] },
           ...[adminCli, ...config.clients].map(issuerClientMetadata),

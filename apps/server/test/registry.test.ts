@@ -281,3 +281,38 @@ test("resource access is shared by person and resource, audited and migrated onc
   await identity.registry.validateConfiguration();
   assert.equal((await check(path)).mode, "assigned");
 });
+
+test("administrator branding API updates live interactions and persists overrides", async t => {
+  const h = await start(t);
+  await bootstrap(h);
+  const headers = { authorization: "Bearer " + await administratorToken(h) };
+  const url = "/v1/application-branding?clientId=wiki";
+  const logoPngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=";
+  const branding = { accentColor: "#620099", logoPngBase64 };
+  assert.equal((await h.app.inject({ method: "PUT", url, payload: branding })).statusCode, 401);
+  for (const payload of [{ accentColor: "red" }, { logoPngBase64: "aGVsbG8=" }, { logoAsset: "/tmp/example.png" }]) {
+    assert.equal((await h.app.inject({ method: "PUT", url, headers, payload })).statusCode, 400);
+  }
+  const first = await h.app.inject({ url: "/auth?" + new URLSearchParams({
+    response_type: "code", client_id: "wiki", scope: "openid",
+    redirect_uri: "https://wiki.example.test/callback", code_challenge_method: "S256",
+    code_challenge: sha256("v".repeat(64)),
+  }) });
+  assert.equal(first.statusCode, 303, first.body);
+  const interaction = { url: String(first.headers.location), headers: {
+    cookie: [first.headers["set-cookie"] ?? []].flat().map(c => c.split(";")[0]).join("; "),
+  } };
+  assert.equal((await h.app.inject({ method: "PUT", url, headers, payload: branding })).statusCode, 204);
+  const login = await h.app.inject(interaction);
+  assert.equal(login.statusCode, 200);
+  assert.ok(login.body.includes("--primary: #620099"));
+  assert.ok(login.body.includes("data:image/png;base64," + logoPngBase64));
+  const other = await buildServer({ ...h.config, loginBranding: new Map([["wiki", { accentColor: "#222222" }]]) }, { logger: false });
+  t.after(() => other.close());
+  assert.deepEqual((await other.app.inject({ url, headers })).json(), branding);
+  assert.equal((await other.app.inject({ method: "PUT", url, headers, payload: {} })).statusCode, 204);
+  assert.deepEqual((await other.app.inject({ url, headers })).json(), {});
+  assert.equal((await other.app.inject({ method: "DELETE", url, headers })).statusCode, 204);
+  assert.deepEqual((await other.app.inject({ url, headers })).json(), { accentColor: "#222222" });
+  assert.ok(!(await h.app.inject(interaction)).body.includes("--primary: #620099"));
+});

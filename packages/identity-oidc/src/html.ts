@@ -1,4 +1,4 @@
-import { identityPage as layout } from "@nightmoss-identity/http-kit/identity-page";
+import { identityPage as layout, type LoginBranding } from "@nightmoss-identity/http-kit/identity-page";
 
 const escapeHtml = (value: string): string =>
   value
@@ -33,6 +33,7 @@ export const errorPage = (input: {
   );
 
 export const loginPage = (input: {
+  readonly branding?: LoginBranding | undefined;
   readonly action: string;
   readonly clientName: string;
   readonly csrf: string;
@@ -50,18 +51,19 @@ export const loginPage = (input: {
     <label>Login <input name="login" autocomplete="username" required value="${escapeHtml(input.login ?? "")}"></label>
     <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
     <div class="actions"><button type="submit">Sign in</button></div>
-  </form>`,
+  </form>`, input.branding,
   );
 
-export const throttledPage = (): string =>
+export const throttledPage = (branding?: LoginBranding): string =>
   layout(
     "Too many attempts",
     `
   <h1>Too many attempts</h1>
-  <p class="error" role="alert">There were too many failed sign-in attempts. Wait 15 minutes and try again.</p>`,
+  <p class="error" role="alert">There were too many failed sign-in attempts. Wait 15 minutes and try again.</p>`, branding,
   );
 
 export const accountSignInPage = (input: {
+  readonly branding?: LoginBranding | undefined;
   readonly action: string;
   readonly csrf: string;
   readonly ticket: string;
@@ -77,9 +79,10 @@ export const accountSignInPage = (input: {
       <button type="submit" name="choice" value="continue">Continue</button>
       <button type="submit" class="secondary" name="choice" value="enroll">Set up two-step verification</button>
     </div>
-  </form>`);
+  </form>`, input.branding);
 
 export const secondFactorPage = (input: {
+  readonly branding?: LoginBranding | undefined;
   readonly action: string;
   readonly csrf: string;
   readonly ticket: string;
@@ -96,10 +99,11 @@ export const secondFactorPage = (input: {
     <input type="hidden" name="ticket" value="${escapeHtml(input.ticket)}">
     <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="16"></label>
     <div class="actions"><button type="submit">Verify</button></div>
-  </form>`,
+  </form>`, input.branding,
   );
 
 export const secondFactorEnrollmentPage = (input: {
+  readonly branding?: LoginBranding | undefined;
   readonly action: string;
   readonly csrf: string;
   readonly ticket: string;
@@ -121,10 +125,11 @@ export const secondFactorEnrollmentPage = (input: {
     <input type="hidden" name="ticket" value="${escapeHtml(input.ticket)}">
     <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="6"></label>
     <div class="actions"><button type="submit">Turn on</button></div>
-  </form>`,
+  </form>`, input.branding,
   );
 
 export const recoveryCodesPage = (input: {
+  readonly branding?: LoginBranding | undefined;
   readonly action: string;
   readonly csrf: string;
   readonly ticket: string;
@@ -140,7 +145,7 @@ export const recoveryCodesPage = (input: {
     <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">
     <input type="hidden" name="ticket" value="${escapeHtml(input.ticket)}">
     <div class="actions"><button type="submit">I saved them, continue</button></div>
-  </form>`,
+  </form>`, input.branding,
   );
 
 const standardPermissions = new Map([
@@ -163,6 +168,7 @@ function permissionLabel(scope: string): string {
 }
 
 export const consentPage = (input: {
+  readonly branding?: LoginBranding | undefined;
   readonly action: string;
   readonly abortUrl: string;
   readonly clientName: string;
@@ -200,7 +206,7 @@ export const consentPage = (input: {
       <button type="submit">Allow</button>
       <a class="button secondary" href="${escapeHtml(input.abortUrl)}">Deny</a>
     </div>
-  </form>`,
+  </form>`, input.branding,
   );
 
 /**

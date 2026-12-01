@@ -71,6 +71,22 @@ audience, so a token for one API is useless at another.
 The Management API of the provider itself is a built-in resource
 (`<issuer>/v1`, audience `identity-management`).
 
+### App-specific login branding
+
+Administrators can manage branding for any exact client ID through `<issuer>/v1/application-branding?clientId=…`. URL-encode the client ID. GET returns the effective settings. PUT replaces them with a JSON object such as `{"accentColor":"#285A46"}`. Include `logoPngBase64` to supply the PNG bytes as standard base64 (64 KiB decoded maximum). An empty object selects the Nightmoss default. DELETE removes the database override and restores any file-provided branding. Changes are visible on the next interaction page and survive restart. Read and write operations require the usual management scopes and administrator authority.
+
+To supply startup defaults in the file named by `IDENTITY_CONFIG_FILE`, add a top-level `loginBranding` object keyed by exact OIDC client ID. Both fields are optional.
+
+```json
+{
+  "loginBranding": {
+    "wiki": { "accentColor": "#285A46", "logoAsset": "wiki.png" }
+  }
+}
+```
+
+Place the PNG (up to 64 KiB) beside the configuration file and restart Identity. Identity embeds it in login, two-step verification and consent pages, so the browser makes no logo request. The accent sets the primary button color. Clients without an operator-assigned entry use the Nightmoss default, including self-registered clients.
+
 ### `clients`
 
 Applications that sign people in. Clients listed here are trusted

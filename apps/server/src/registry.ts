@@ -30,6 +30,11 @@ type AccessMode = "all-people" | "assigned";
 const CONFIGURED_NAME = "ConfiguredResourceName";
 const POLICY = "HumanResourcePolicy";
 const MEMBERS = (name: string) => "HumanResourceMembers:" + name;
+interface BrandingPayload {
+  readonly accentColor?: string;
+  readonly logoPngBase64?: string;
+}
+const BRANDING = "ApplicationLoginBranding";
 const APPLICATION = "ManagedApplication";
 const RESOURCE_AUDIENCE = "ManagedResourceAudience";
 const RESOURCE_INDICATOR = "ManagedResourceIndicator";
@@ -444,6 +449,38 @@ export class IdentityRegistry {
       });
     });
     return { assigned };
+  }
+
+  public async applicationBranding(id: string): Promise<BrandingPayload> {
+    const record = await this.#database.reads.oauthArtifacts.find(BRANDING, id);
+    if (record) return recordPayload<BrandingPayload>(record);
+    const defaults = this.#config.loginBranding?.get(id);
+    return {
+      ...(defaults?.accentColor === undefined ? {} : { accentColor: defaults.accentColor }),
+      ...(defaults?.logoPng === undefined ? {} : { logoPngBase64: defaults.logoPng.toString("base64") }),
+    };
+  }
+
+  public async setApplicationBranding(actor: UserId, id: string, value?: BrandingPayload) {
+    const encoded = value?.logoPngBase64;
+    if (encoded !== undefined) {
+      const png = Buffer.from(encoded, "base64");
+      if (png.length > 65536 || png.toString("base64") !== encoded ||
+          !png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")))
+        throw invalid("logoPngBase64 must contain a base64-encoded PNG of at most 64 KiB");
+    }
+    await this.#write(actor, async (repositories, now) => {
+      if (value === undefined) {
+        if (!await repositories.oauthArtifacts.destroy(BRANDING, id)) return;
+      } else {
+        await repositories.oauthArtifacts.upsert(artifact(BRANDING, id, value, now));
+      }
+      await repositories.audit.append({
+        id: identityId<"audit-event">(randomUUID()), actorId: actor, subjectId: id,
+        type: value === undefined ? "identity.application.branding.reset" : "identity.application.branding.updated",
+        occurredAt: now, data: {},
+      });
+    });
   }
 
   public async applicationById(id: string): Promise<ClientConfig | undefined> {

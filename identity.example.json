@@ -9,6 +9,9 @@
       "dynamicClientScopes": []
     }
   ],
+  "loginBranding": {
+    "wiki": { "accentColor": "#285A46" }
+  },
   "clients": [
     {
       "clientId": "wiki",

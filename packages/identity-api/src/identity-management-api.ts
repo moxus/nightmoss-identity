@@ -26,7 +26,14 @@ export interface RedemptionRateLimitOptions {
   readonly now?: () => number;
 }
 
+interface BrandingPayload {
+  readonly accentColor?: string;
+  readonly logoPngBase64?: string;
+}
+
 interface RegistryManagement {
+  applicationBranding(id: string): Promise<BrandingPayload>;
+  setApplicationBranding(actor: UserId, id: string, value?: BrandingPayload): Promise<void>;
   resourceAccess(name: string): Promise<object>;
   personAccess(userId: UserId): Promise<object>;
   setAccessMode(actor: UserId, name: string, mode: unknown): Promise<object>;
@@ -290,6 +297,39 @@ export async function registerIdentityManagementApi(
 
     const registry = options.registry;
     if (registry !== undefined) {
+      const brandingPath = `${base}/v1/application-branding`;
+      const brandingQuery = {
+        type: "object", required: ["clientId"],
+        properties: { clientId: { type: "string", minLength: 1, maxLength: 2048 } },
+        additionalProperties: false,
+      };
+      type BrandingRequest = { Querystring: { clientId: string }; Body: BrandingPayload };
+      scope.get<BrandingRequest>(brandingPath, { schema: { querystring: brandingQuery } }, async request => {
+        await requireAdministrator(request, options, "identity:users:read");
+        return registry.applicationBranding(request.query.clientId);
+      });
+      scope.put<BrandingRequest>(brandingPath, {
+        bodyLimit: 96 * 1024,
+        schema: {
+          querystring: brandingQuery,
+          body: {
+            type: "object", additionalProperties: false,
+            properties: {
+              accentColor: { type: "string", pattern: "^#[a-fA-F0-9]{6}$", maxLength: 7 },
+              logoPngBase64: { type: "string", maxLength: 87384 },
+            },
+          },
+        },
+      }, async (request, reply) => {
+        const actor = await requireAdministrator(request, options, "identity:users:write");
+        await registry.setApplicationBranding(actor, request.query.clientId, request.body);
+        return reply.code(204).send();
+      });
+      scope.delete<BrandingRequest>(brandingPath, { schema: { querystring: brandingQuery } }, async (request, reply) => {
+        const actor = await requireAdministrator(request, options, "identity:users:write");
+        await registry.setApplicationBranding(actor, request.query.clientId);
+        return reply.code(204).send();
+      });
       const accessPath = `${base}/v1/resources/:name/access`;
       scope.get<{ Params: { name: string } }>(accessPath, async request => {
         await requireAdministrator(request, options, "identity:users:read");
@@ -701,6 +741,21 @@ export async function registerIdentityManagementApi(
         });
       },
     );
+
+    scope.route<{ Params: { userId: string } }>({
+      method: ["GET", "PUT", "DELETE"],
+      url: `${base}/v1/users/:userId/administrator`,
+      schema: { params: idParams },
+      async handler(request, reply) {
+        const reading = request.method === "GET" || request.method === "HEAD";
+        const actorId = await requireAdministrator(request, options, reading ? "identity:users:read" : "identity:users:write");
+        const id = userId(request.params.userId);
+        if (reading) return { administrator: await options.users.isAdministrator(id) };
+        if (request.method === "PUT") await options.users.assignAdministrator({ actorId, userId: id });
+        else await options.users.revokeAdministrator({ actorId, userId: id });
+        return reply.code(204).send();
+      },
+    });
 
     for (const operation of ["disable", "reenable", "recovery"] as const) {
       scope.post<{ Params: { userId: string } }>(
