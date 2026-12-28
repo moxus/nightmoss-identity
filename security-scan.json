@@ -22,11 +22,14 @@
     "schema": "docs/openapi.json",
     "role": "administrator",
     "rateLimit": "550/m",
+    "exclude": ["POST /v1/users/{userId}/recovery"],
     "routesCommand": ["node", "apps/server/dist-test/test/openapi.js", "--routes"]
   },
   "web": {
     "startPaths": ["/admin/", "/setup"],
-    "roles": ["anonymous", "administrator"],
-    "importApi": true
+    "roles": ["administrator"],
+    "importApi": true,
+    "rateLimit": 550,
+    "maxMinutes": 40
   }
 }

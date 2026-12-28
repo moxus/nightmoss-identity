@@ -109,6 +109,29 @@ export function httpProblem(
   };
 }
 
+/**
+ * What may be logged about an unexpected error. Messages and extra properties
+ * can quote user input or stored records (a database names the duplicate login),
+ * so only the type, a code and the stack frames are kept.
+ */
+export function errorLogFields(error: unknown): {
+  readonly err: { readonly type: string; readonly code?: string | number; readonly stack: string };
+} {
+  if (!(error instanceof Error)) return { err: { type: typeof error, stack: "" } };
+  const { code } = error as { code?: unknown };
+  // The message may span lines, so it is cut off before frames are selected.
+  const start = error.message === "" ? 0 : (error.stack ?? "").indexOf(error.message) + error.message.length;
+  const frames = (error.stack ?? "").slice(start).split("\n")
+    .filter((line) => /^\s+at .+(?::\d+:\d+\)?|\(<anonymous>\))$/u.test(line));
+  return {
+    err: {
+      type: error.name,
+      ...(typeof code === "number" || (typeof code === "string" && /^\w{1,64}$/u.test(code)) ? { code } : {}),
+      stack: [error.name, ...frames].join("\n"),
+    },
+  };
+}
+
 export function installErrorHandler(app: FastifyInstance): void {
   app.setNotFoundHandler(() => { throw new ApiHttpError("not_found", "Route not found", 404); });
   app.setErrorHandler((rawError: FastifyError | Error, request, reply) => {
@@ -128,7 +151,7 @@ export function installErrorHandler(app: FastifyInstance): void {
     const isInternal = statusCode === 500 || error instanceof ResponseSchemaValidationError;
     const responseStatus = isInternal ? 500 : statusCode;
     // The response hides the cause, so the log is the only place to find it.
-    if (isInternal) request.log.error({ err: rawError }, "Request failed");
+    if (isInternal) request.log.error(errorLogFields(rawError), "Request failed");
     const code = isInternal ? "internal_error" : publicCode(error, statusCode);
     const details = isInternal ? {} : publicDetails(error);
     const title = isInternal ? "Internal Server Error" : code.replaceAll("_", " ");

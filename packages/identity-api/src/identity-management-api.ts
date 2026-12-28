@@ -1,5 +1,5 @@
 import { identityPage } from "@nightmoss-identity/http-kit/identity-page";
-import { ApiHttpError, consumePrincipalQuota, failureWindow, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
+import { ApiHttpError, consumePrincipalQuota, errorLogFields, failureWindow, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
 import { identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
 import {
   IdentityServiceError,
@@ -238,7 +238,7 @@ export async function registerIdentityManagementApi(
         throw rawError;
       const error = mapError(rawError);
       // The response hides the cause, so the log is the only place to find it.
-      if (error.statusCode === 500) request.log.error({ err: rawError }, "Request failed");
+      if (error.statusCode === 500) request.log.error(errorLogFields(rawError), "Request failed");
       reply.type("application/problem+json").code(error.statusCode).send({
         type: `urn:nightmoss:identity:error:${error.code}`,
         title: error.code.replaceAll("_", " "),
@@ -286,7 +286,7 @@ export async function registerIdentityManagementApi(
             .send(credentialSetupPage({ complete: true }));
         } catch (reason) {
           const error = mapError(reason as Error);
-          if (error.statusCode === 500) request.log.error({ err: reason }, "Request failed");
+          if (error.statusCode === 500) request.log.error(errorLogFields(reason), "Request failed");
           return reply
             .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         .header("referrer-policy", "same-origin")
