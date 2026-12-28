@@ -74,6 +74,14 @@ export class InMemoryOidcArtifactStore implements OidcArtifactStore {
     });
   }
 
+  async update(
+    value: Parameters<OidcArtifactStore["update"]>[0],
+  ): Promise<boolean> {
+    if (!this.#values.has(this.#key(value.model, value.id))) return false;
+    await this.upsert(value);
+    return true;
+  }
+
   async find(model: string, id: string) {
     const value = this.#values.get(this.#key(model, id));
     if (value === undefined) return null;

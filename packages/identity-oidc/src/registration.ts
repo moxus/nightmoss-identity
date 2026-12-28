@@ -157,6 +157,41 @@ const redirectUri = (
   return url.href;
 };
 
+/**
+ * Applies the redirect rules every self-registered client is held to, whether
+ * it registered itself or published a metadata document, and returns the
+ * normalized values. Throws a DynamicRegistrationError for a violation.
+ */
+export const publicClientRedirects = (
+  redirectUris: readonly string[],
+  postLogoutRedirectUris: readonly string[] | undefined,
+  applicationType: "native" | "web",
+  nativeSchemes: ReadonlySet<string>,
+) => {
+  const redirects = redirectUris.map((value) =>
+    redirectUri(value, applicationType, nativeSchemes),
+  );
+  // Post-logout destinations follow redirect URI rules and must stay on an
+  // origin the client already proved it controls through a redirect URI, so
+  // RP-initiated logout cannot become an open redirect.
+  // Private-use schemes have an opaque ("null") origin; compare scheme+host.
+  const originKey = (value: string): string => {
+    const url = new URL(value);
+    return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
+  };
+  const redirectOrigins = new Set(redirects.map(originKey));
+  const postLogoutRedirects = postLogoutRedirectUris?.map((value) => {
+    const normalized = redirectUri(value, applicationType, nativeSchemes);
+    if (!redirectOrigins.has(originKey(normalized)))
+      throw new DynamicRegistrationError(
+        "invalid_client_metadata",
+        "post_logout_redirect_uris must share an origin with redirect_uris",
+      );
+    return normalized;
+  });
+  return { redirects, postLogoutRedirects };
+};
+
 const exactSet = (
   value: unknown,
   name: string,
@@ -211,33 +246,17 @@ export const registerPublicClient = async (
       "application_type must be native or web",
     );
   }
-  const redirects = stringArray(metadata.redirect_uris, "redirect_uris").map(
-    (value) => redirectUri(value, applicationType, nativeSchemes),
-  );
-  // Post-logout destinations follow redirect URI rules and must stay on an
-  // origin the client already proved it controls through a redirect URI, so
-  // RP-initiated logout cannot become an open redirect.
-  // Private-use schemes have an opaque ("null") origin; compare scheme+host.
-  const originKey = (value: string): string => {
-    const url = new URL(value);
-    return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
-  };
-  const redirectOrigins = new Set(redirects.map(originKey));
-  const postLogoutRedirects =
+  const { redirects, postLogoutRedirects } = publicClientRedirects(
+    stringArray(metadata.redirect_uris, "redirect_uris"),
     metadata.post_logout_redirect_uris === undefined
       ? undefined
       : stringArray(
           metadata.post_logout_redirect_uris,
           "post_logout_redirect_uris",
-        ).map((value) => {
-          const normalized = redirectUri(value, applicationType, nativeSchemes);
-          if (!redirectOrigins.has(originKey(normalized)))
-            throw new DynamicRegistrationError(
-              "invalid_client_metadata",
-              "post_logout_redirect_uris must share an origin with redirect_uris",
-            );
-          return normalized;
-        });
+        ),
+    applicationType,
+    nativeSchemes,
+  );
   const grantTypes = exactSet(
     metadata.grant_types,
     "grant_types",

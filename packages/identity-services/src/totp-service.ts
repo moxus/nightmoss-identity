@@ -34,6 +34,12 @@ export interface TotpEnrollment {
   readonly secret: string;
   /** `otpauth://` URI understood by authenticator apps. */
   readonly uri: string;
+  /**
+   * The secret, encrypted for this account and its current credentials. The
+   * caller keeps it for `resumeEnrollment` and `confirmEnrollment`; nothing is
+   * stored before the enrolment is confirmed.
+   */
+  readonly enrollment: string;
 }
 
 const base32Encode = (value: Buffer): string => {
@@ -80,6 +86,10 @@ const recoveryHash = (code: string): string =>
 const normalizeRecoveryCode = (value: string): string =>
   value.toUpperCase().replace(/[^A-Z2-7]/gu, "");
 
+/** Binds an encrypted, unconfirmed secret to an account and its credentials. */
+const enrollmentContext = (userId: UserId, version: number): Buffer =>
+  Buffer.from(JSON.stringify(["totp-enrollment", userId, version]), "utf8");
+
 interface StoredTotp {
   readonly secret: string;
   readonly confirmed: boolean;
@@ -122,56 +132,40 @@ export class TotpService {
   }
 
   /**
-   * Starts (or resumes) an enrolment. The secret only becomes a login
-   * requirement once `confirmEnrollment` has seen a valid code for it.
+   * Starts an enrolment with a new secret. Every start is independent, so
+   * whoever else knows the password never sees the secret shown here. It only
+   * becomes a login requirement once `confirmEnrollment` has seen a valid code.
    */
   public async beginEnrollment(
     userId: UserId,
     accountLabel: string,
     expectedVersion?: number,
   ): Promise<TotpEnrollment> {
-    return this.#database.transaction(async (repositories) => {
-      const current = await repositories.oauthArtifacts.find(
-        TOTP_CREDENTIAL_MODEL,
-        userId,
-      );
-      const user = await repositories.users.findById(userId);
-      if (user?.status !== "active" || (expectedVersion !== undefined && expectedVersion !== user.authenticationVersion))
-        throw new TypeError("Account changed during enrollment");
-      if (current?.payload.confirmed === true)
-        throw new TypeError("A second factor is already enrolled");
-      let secret: string;
-      if (current === null || current.payload.authenticationVersion !== user.authenticationVersion) {
-        secret = base32Encode(this.#random(20));
-        const now = this.#now().toISOString();
-        await repositories.oauthArtifacts.upsert({
-          model: TOTP_CREDENTIAL_MODEL,
-          id: userId,
-          payload: {
-            secret: this.#encrypt(secret),
-            confirmed: false,
-            authenticationVersion: user.authenticationVersion,
-            lastCounter: 0,
-            recovery: [],
-          },
-          createdAt: now,
-          updatedAt: now,
-          version: 0,
-        });
-      } else {
-        secret = this.#read(current).secret;
-      }
-      const label = encodeURIComponent(`${this.#issuerName}:${accountLabel}`);
-      return {
-        secret,
-        uri: `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(this.#issuerName)}&algorithm=SHA1&digits=${DIGITS}&period=${STEP_SECONDS}`,
-      };
-    });
+    const version = await this.#enrollableVersion(userId, expectedVersion);
+    const secret = base32Encode(this.#random(20));
+    return this.#describe(
+      secret,
+      accountLabel,
+      this.#encrypt(secret, enrollmentContext(userId, version)),
+    );
+  }
+
+  /** Shows a started enrolment again, for example after a wrong code. */
+  public async resumeEnrollment(
+    userId: UserId,
+    accountLabel: string,
+    enrollment: string,
+    expectedVersion?: number,
+  ): Promise<TotpEnrollment> {
+    const version = await this.#enrollableVersion(userId, expectedVersion);
+    const secret = this.#decrypt(enrollment, enrollmentContext(userId, version));
+    return this.#describe(secret, accountLabel, enrollment);
   }
 
   /** Returns the recovery codes exactly once, or null for a wrong code. */
   public async confirmEnrollment(
     userId: UserId,
+    enrollment: string,
     code: string,
     expectedVersion?: number,
   ): Promise<readonly string[] | null> {
@@ -180,23 +174,39 @@ export class TotpService {
         TOTP_CREDENTIAL_MODEL,
         userId,
       );
-      if (current === null) return null;
-      const stored = this.#read(current);
-      if (stored.confirmed) return null;
+      if (current?.payload.confirmed === true) return null;
       const user = await repositories.users.findById(userId);
-      if (user?.status !== "active" || current.payload.authenticationVersion !== user.authenticationVersion ||
+      if (user?.status !== "active" ||
           (expectedVersion !== undefined && expectedVersion !== user.authenticationVersion)) return null;
-      const counter = this.#matchingCounter(stored, code);
+      let secret: string;
+      try {
+        secret = this.#decrypt(enrollment, enrollmentContext(userId, user.authenticationVersion));
+      } catch {
+        return null;
+      }
+      const counter = this.#matchingCounter({ secret, lastCounter: 0 }, code);
       if (counter === null) return null;
       const codes = Array.from({ length: RECOVERY_CODES }, () =>
         base32Encode(this.#random(7)).slice(0, 10),
       );
-      await this.#write(repositories.oauthArtifacts, current, {
-        ...stored,
-        confirmed: true,
-        lastCounter: counter,
-        recovery: codes.map(recoveryHash),
-      });
+      const now = this.#now().toISOString();
+      await this.#write(
+        repositories.oauthArtifacts,
+        {
+          model: TOTP_CREDENTIAL_MODEL,
+          id: userId,
+          payload: {},
+          createdAt: now,
+          updatedAt: now,
+          version: 0,
+        },
+        {
+          secret,
+          confirmed: true,
+          lastCounter: counter,
+          recovery: codes.map(recoveryHash),
+        },
+      );
       return codes.map((value) => `${value.slice(0, 5)}-${value.slice(5)}`);
     });
   }
@@ -241,7 +251,32 @@ export class TotpService {
     });
   }
 
-  #matchingCounter(stored: StoredTotp, code: string): number | null {
+  /** The credential version an enrolment is bound to; throws when none may start. */
+  async #enrollableVersion(
+    userId: UserId,
+    expectedVersion: number | undefined,
+  ): Promise<number> {
+    if (await this.isEnrolled(userId))
+      throw new TypeError("A second factor is already enrolled");
+    const user = await this.#database.reads.users.findById(userId);
+    if (user?.status !== "active" || (expectedVersion !== undefined && expectedVersion !== user.authenticationVersion))
+      throw new TypeError("Account changed during enrollment");
+    return user.authenticationVersion;
+  }
+
+  #describe(secret: string, accountLabel: string, enrollment: string): TotpEnrollment {
+    const label = encodeURIComponent(`${this.#issuerName}:${accountLabel}`);
+    return {
+      secret,
+      uri: `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(this.#issuerName)}&algorithm=SHA1&digits=${DIGITS}&period=${STEP_SECONDS}`,
+      enrollment,
+    };
+  }
+
+  #matchingCounter(
+    stored: Pick<StoredTotp, "secret" | "lastCounter">,
+    code: string,
+  ): number | null {
     const candidate = code.replace(/\s/gu, "");
     if (!/^\d{6}$/u.test(candidate)) return null;
     const current = Math.floor(this.#now().getTime() / 1_000 / STEP_SECONDS);
@@ -288,22 +323,25 @@ export class TotpService {
     });
   }
 
-  #encrypt(secret: string): string {
+  #encrypt(secret: string, context?: Buffer): string {
     const nonce = this.#random(12);
     const cipher = createCipheriv("aes-256-gcm", this.#key, nonce);
+    if (context !== undefined) cipher.setAAD(context);
     const body = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), body]).toString(
       "base64url",
     );
   }
 
-  #decrypt(value: string): string {
+  #decrypt(value: string, context?: Buffer): string {
     const raw = Buffer.from(value, "base64url");
     const decipher = createDecipheriv(
       "aes-256-gcm",
       this.#key,
       raw.subarray(0, 12),
+      { authTagLength: 16 },
     );
+    if (context !== undefined) decipher.setAAD(context);
     decipher.setAuthTag(raw.subarray(12, 28));
     return Buffer.concat([
       decipher.update(raw.subarray(28)),

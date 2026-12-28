@@ -109,6 +109,16 @@ export const withHashedTokenIds = (
         payload: inward(value.payload, value.id),
       });
     },
+    update: (value) =>
+      store.update(
+        hashed(value.model)
+          ? {
+              ...value,
+              id: hashTokenId(value.id),
+              payload: inward(value.payload, value.id),
+            }
+          : value,
+      ),
     async find(model, id) {
       const row = await lookup(model, id);
       return hashed(model) && row ? { ...row, id, payload: outward(row.payload, id) } : row;

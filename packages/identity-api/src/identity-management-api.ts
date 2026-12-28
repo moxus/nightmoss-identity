@@ -1,5 +1,5 @@
 import { identityPage } from "@nightmoss-identity/http-kit/identity-page";
-import { ApiHttpError, consumePrincipalQuota, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
+import { ApiHttpError, consumePrincipalQuota, failureWindow, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
 import { identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
 import {
   IdentityServiceError,
@@ -167,6 +167,9 @@ class IdentityApiError extends Error implements ProblemError {
   }
 }
 
+/** Wrong current passwords per account within 15 minutes, as at sign-in. */
+const PASSWORD_FAILURE_LIMIT = 10;
+
 class RedemptionLimiter {
   readonly #maximum: number;
   readonly #windowMs: number;
@@ -213,6 +216,7 @@ export async function registerIdentityManagementApi(
   installHttpRequestPolicy(app);
   installJsonSchema202012(app);
   const limiter = new RedemptionLimiter(options.rateLimit);
+  const passwordFailures = failureWindow(PASSWORD_FAILURE_LIMIT);
   await app.register(async (scope) => {
     if (!scope.hasContentTypeParser("application/x-www-form-urlencoded")) {
       scope.addContentTypeParser(
@@ -857,11 +861,29 @@ export async function registerIdentityManagementApi(
           options,
           "identity:users:write",
         );
-        await options.users.changePassword({
-          userId: userId(principal.subject),
-          currentPassword: request.body.currentPassword,
-          newPassword: request.body.newPassword,
-        });
+        if (passwordFailures.blocked(principal.subject))
+          throw new IdentityApiError(
+            429,
+            "rate_limited",
+            "Too many wrong passwords",
+          );
+        // Counted before the check, so parallel guesses cannot exceed the limit.
+        passwordFailures.fail(principal.subject);
+        try {
+          await options.users.changePassword({
+            userId: userId(principal.subject),
+            currentPassword: request.body.currentPassword,
+            newPassword: request.body.newPassword,
+          });
+        } catch (error) {
+          if (
+            !(error instanceof IdentityServiceError) ||
+            error.code !== "invalid_credentials"
+          )
+            passwordFailures.forgive(principal.subject);
+          throw error;
+        }
+        passwordFailures.clear(principal.subject);
         return reply.code(204).send();
       },
     );

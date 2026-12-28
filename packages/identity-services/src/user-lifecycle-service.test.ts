@@ -123,7 +123,7 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
     encryptionKey: Buffer.alloc(32, 1), issuerName: "Nightmoss", now: () => clock,
   });
   const enrollment = await factors.beginEnrollment(issued.user.id, renamed.login);
-  await factors.confirmEnrollment(issued.user.id, totpCode(enrollment.secret, Math.floor(clock.getTime() / 30_000)));
+  await factors.confirmEnrollment(issued.user.id, enrollment.enrollment, totpCode(enrollment.secret, Math.floor(clock.getTime() / 30_000)));
   const firstRecovery = await lifecycle.startPasswordRecovery({
     actorId: administratorId,
     userId: issued.user.id,

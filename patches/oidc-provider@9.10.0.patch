@@ -1,0 +1,27 @@
+diff --git a/lib/helpers/client_id_metadata_document.js b/lib/helpers/client_id_metadata_document.js
+index 69f7268a241c460be9cab6e29c1c88822f257f5a..f8040349933af853a957a52e466590e36c9f0369 100644
+--- a/lib/helpers/client_id_metadata_document.js
++++ b/lib/helpers/client_id_metadata_document.js
+@@ -24,6 +24,7 @@ function hasForbiddenRawUrlCodePoint(input) {
+ }
+ 
+ const cache = new WeakMap();
++const MAX_ENTRIES = 500;
+ 
+ function getCache(provider) {
+   let entries = cache.get(provider);
+@@ -210,10 +211,14 @@ export async function resolveClientByMetadataDocument(provider, id) {
+   Object.defineProperty(client, 'clientIdMetadataDocument', { value: true });
+ 
+   // Cache the valid properties
++  entries.delete(id);
+   entries.set(id, {
+     properties,
+     freshUntil: Date.now() + (ttl * 1000),
+   });
++  if (entries.size > MAX_ENTRIES) {
++    entries.delete(entries.keys().next().value);
++  }
+ 
+   if (!(await feature.allowClient(ctx, client))) {
+     throw new InvalidClient('client is not allowed');

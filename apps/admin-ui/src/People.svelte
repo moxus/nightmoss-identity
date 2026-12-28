@@ -226,7 +226,7 @@
   {:else if selected && transition}
     <Confirm label={verbs[transition]} {saving} confirm={applyTransition} cancel={back}>
       {#if transition === "disable"}<strong>{selected.displayName}</strong> will lose the ability to sign in.
-      {:else if transition === "recovery"}This issues a new one-time password recovery credential for <strong>{selected.displayName}</strong>.
+      {:else if transition === "recovery"}This issues a new one-time password recovery credential for <strong>{selected.displayName}</strong>. The current password stops working immediately.
       {:else if transition === "promote"}<strong>{selected.displayName}</strong> will be able to manage all people, applications, resources and service accounts.
       {:else if transition === "demote"}<strong>{selected.displayName}</strong> will no longer be able to use this console or the Management API.
       {:else}<strong>{selected.displayName}</strong> will be able to sign in again.{/if}

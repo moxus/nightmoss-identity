@@ -11,21 +11,26 @@
 - Passwords: Argon2id, at least 12 characters with three of lower-case letters,
   upper-case letters, digits and symbols. They must not contain the login name
   (the part before the `@`) or start or end with a space. Sign-in is throttled
-  per account and per address.
+  per account and per address, and changing one's own password per account.
 - Second factor: TOTP with single-use recovery codes; seeds are encrypted with
   the dedicated key in `keys/totp-key.json`. Back up this file with the database.
   On the first upgraded startup, keep the existing CSRF secret in place so the server
   can preserve the encryption key for existing authenticators. Subsequent CSRF
-  rotation is independent of TOTP. Pending setups expire on a credential change.
+  rotation is independent of TOTP. Every setup shows its
+  own secret, which is stored only once it is confirmed. A setup is valid for the
+  sign-in it was started in and ends with a credential change.
 - Self-registration is off. When on, such clients are public, limited to
   `dynamicClientScopes`, and always shown a consent page.
 - Client metadata documents are fetched over HTTPS from public addresses
   only (no loopback, private or link-local targets, checked at connect time),
-  without following redirects, with a size and time limit.
-- Redirect URIs match exactly; self-registered clients may only use loopback
-  addresses, HTTPS, or the allowed private schemes.
+  without following redirects, with a size and time limit. One address can cause
+  30 fetches a minute; at most 500 documents are kept in memory.
+- Redirect URIs match exactly; self-registered clients and clients with a
+  metadata document may only use loopback addresses, HTTPS, or the allowed private
+  schemes. Their post-logout addresses must share an origin with a redirect URI.
 - A disabled account, password change or recovery invalidates the account's
-  sessions and refresh tokens.
+  sessions and refresh tokens. Sessions are bound to the credentials they were
+  created with, so a request running at that moment cannot keep one alive.
 
 ## Things to know before relying on it
 
@@ -44,7 +49,10 @@
 - **`idctl` trusts the filesystem.** Protect the data directory like a root
   credential, and back it up including `keys/`.
 - **Account recovery.** An administrator issues a one-time recovery credential
-  and gives it to the person through a separate channel.
+  and gives it to the person through a separate channel. The current password stops
+  working when the credential is issued, not when it is redeemed. If the
+  credential expires unused, issue another one; the old password stays void. The
+  only administrator can always do this with `idctl user recover`.
 
 ## Reporting a vulnerability
 

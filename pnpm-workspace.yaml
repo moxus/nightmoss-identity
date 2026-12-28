@@ -3,3 +3,6 @@ packages:
   - "packages/*"
 
 engineStrict: true
+
+patchedDependencies:
+  oidc-provider@9.10.0: patches/oidc-provider@9.10.0.patch

@@ -36,28 +36,48 @@ test("enrols, verifies without replay and consumes recovery codes", async () => 
     assert.ok(current);
     await r.users.compareAndSet({ ...current, authenticationVersion: 2, version: 1 }, 0);
   });
-  assert.equal(await service.confirmEnrollment(user, totpCode(previous.secret, counter())), null);
+  assert.equal(await service.confirmEnrollment(user, previous.enrollment, totpCode(previous.secret, counter())), null);
+  await assert.rejects(service.resumeEnrollment(user, "admin@example.test", previous.enrollment));
   const enrollment = await service.beginEnrollment(user, "admin@example.test");
   assert.notEqual(enrollment.secret, previous.secret);
   assert.match(enrollment.uri, /^otpauth:\/\/totp\/Nightmoss%3Aadmin%40example\.test\?secret=/u);
-  // Resuming returns the same pending secret.
-  assert.equal(
-    (await service.beginEnrollment(user, "admin@example.test")).secret,
-    enrollment.secret,
+  // Resuming shows the same secret; another start never does.
+  assert.deepEqual(
+    await service.resumeEnrollment(user, "admin@example.test", enrollment.enrollment),
+    enrollment,
   );
+  const other = await service.beginEnrollment(user, "admin@example.test");
+  assert.notEqual(other.secret, enrollment.secret);
+  assert.equal(enrollment.enrollment.includes(enrollment.secret), false);
+  assert.equal(
+    await service.confirmEnrollment(user, enrollment.enrollment, totpCode(other.secret, counter())),
+    null,
+  );
+  assert.equal(await service.confirmEnrollment(user, "forged", totpCode(other.secret, counter())), null);
   // A pending enrolment is not yet a login requirement.
   assert.equal(await service.isEnrolled(user), false);
   assert.equal(await service.verify(user, totpCode(enrollment.secret, counter())), false);
 
-  const stored = await database.reads.oauthArtifacts.find("TotpCredential", user);
-  assert.equal(JSON.stringify(stored).includes(enrollment.secret), false);
+  assert.equal(await database.reads.oauthArtifacts.find("TotpCredential", user), null);
 
-  assert.equal(await service.confirmEnrollment(user, "000000"), null);
+  assert.equal(await service.confirmEnrollment(user, enrollment.enrollment, "000000"), null);
   const codes = await service.confirmEnrollment(
     user,
+    enrollment.enrollment,
     totpCode(enrollment.secret, counter()),
   );
   assert.equal(codes?.length, 10);
+  assert.equal(
+    JSON.stringify(
+      await database.reads.oauthArtifacts.find("TotpCredential", user),
+    ).includes(enrollment.secret),
+    false,
+  );
+  // A setup that was open elsewhere cannot replace the enrolled one.
+  assert.equal(
+    await service.confirmEnrollment(user, other.enrollment, totpCode(other.secret, counter())),
+    null,
+  );
   assert.equal(await service.isEnrolled(user), true);
   assert.equal(
     JSON.stringify(

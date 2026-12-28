@@ -322,11 +322,24 @@ export class IdentityUserLifecycleService {
     });
   }
 
+  /**
+   * Issues a recovery credential and ends the current password at once: it may
+   * be the reason for the recovery. Until the credential is redeemed, only
+   * another recovery gives access again, also after the credential expired.
+   */
   public async startPasswordRecovery(input: {
     readonly actorId: UserId;
     readonly userId: UserId;
   }): Promise<IssuedIdentityCredential> {
     const now = this.#instant();
+    // The hash of a random value nobody knows.
+    const unusable = await hashPassword(
+      input.userId,
+      this.#random(32).toString("base64url"),
+      now,
+      this.#password,
+      this.#random,
+    );
     return this.#transaction(async (repositories) => {
       await this.#requireAdministrator(repositories, input.actorId);
       const user = await requireUser(repositories, input.userId);
@@ -341,6 +354,12 @@ export class IdentityUserLifecycleService {
           "Pending users must complete initial setup",
         );
       const issued = this.#credential(user, "recovery", input.actorId, now);
+      const prior = await repositories.passwordCredentials.findByUserId(user.id);
+      if (prior !== null)
+        await repositories.passwordCredentials.compareAndSet(
+          { ...unusable, version: prior.version + 1 },
+          prior.version,
+        );
       await repositories.setupCredentials.revokeAllForUser(user.id, now);
       await repositories.browserSessions.revokeAllForUser(user.id, now);
       await repositories.oauthArtifacts.revokeForAccount(user.id);

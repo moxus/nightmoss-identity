@@ -77,8 +77,10 @@ export const secondFactor = (
     isEnrolled: (accountId) => totp.isEnrolled(user(accountId)),
     beginEnrollment: (accountId, login, version) =>
       totp.beginEnrollment(user(accountId), login, version),
-    confirmEnrollment: (accountId, code, version) =>
-      totp.confirmEnrollment(user(accountId), code, version),
+    resumeEnrollment: (accountId, login, enrollment, version) =>
+      totp.resumeEnrollment(user(accountId), login, enrollment, version),
+    confirmEnrollment: (accountId, enrollment, code, version) =>
+      totp.confirmEnrollment(user(accountId), enrollment, code, version),
     verify: (accountId, code) => totp.verify(user(accountId), code),
   };
 };

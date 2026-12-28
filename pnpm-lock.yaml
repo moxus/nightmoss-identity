@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  oidc-provider@9.10.0: f3f0402ec9dec6325bfb2b3ec1bd37b3e283b7981c95b0011a5028bc4b482039
+
 importers:
 
   .:
@@ -158,7 +161,7 @@ importers:
         version: 5.12.8
       oidc-provider:
         specifier: ~9.10.0
-        version: 9.10.0
+        version: 9.10.0(patch_hash=f3f0402ec9dec6325bfb2b3ec1bd37b3e283b7981c95b0011a5028bc4b482039)
       qrcode-generator:
         specifier: 2.0.4
         version: 2.0.4
@@ -1700,7 +1703,7 @@ snapshots:
 
   obug@3.0.0: {}
 
-  oidc-provider@9.10.0:
+  oidc-provider@9.10.0(patch_hash=f3f0402ec9dec6325bfb2b3ec1bd37b3e283b7981c95b0011a5028bc4b482039):
     dependencies:
       '@koa/cors': 5.0.0
       '@koa/router': 15.7.2(koa@3.3.1)

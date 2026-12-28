@@ -81,7 +81,8 @@ when the operation fails.
 `idctl user add` prints a one-time setup credential. Give it to the person
 together with the address `<issuer>/setup`; there they choose their password
 ([rules](security.md#defaults)).
-`idctl user recover` does the same for a forgotten password and also removes
+`idctl user recover` does the same for a forgotten or compromised password. The
+current password stops working immediately; redeeming the credential also removes
 the enrolled second factor. The provider sends no e-mail.
 
 ## Management API
@@ -99,7 +100,7 @@ exists for obtaining such a token.
 | `GET /v1/users/{id}` | Read an account |
 | `PATCH /v1/users/{id}` | Change `login` or `displayName`. Requires `If-Match: "<version>"`. |
 | `POST /v1/users/{id}/disable`, `/reenable` | Disable or enable a person or service account |
-| `POST /v1/users/{id}/recovery` | Issue a recovery credential for a person |
+| `POST /v1/users/{id}/recovery` | Issue a recovery credential for a person; ends the current password immediately |
 | `GET`, `PUT`, `DELETE /v1/users/{id}/administrator` | Read, grant or revoke the administrator role. The last active administrator is protected. |
 | `GET /v1/users/{id}/resource-access` | Resource access of a person |
 | `GET /v1/applications`, `POST /v1/applications` | List applications or [register one](applications.md#registering-an-application) |

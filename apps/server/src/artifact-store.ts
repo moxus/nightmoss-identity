@@ -2,8 +2,12 @@ import {
   identityId,
   type IdentityDatabaseAdapter,
   type JsonObject,
+  type OAuthArtifact,
 } from "@nightmoss-identity/identity-core";
-import type { OidcArtifactStore } from "@nightmoss-identity/identity-oidc";
+import type {
+  OidcArtifact,
+  OidcArtifactStore,
+} from "@nightmoss-identity/identity-oidc";
 
 const jsonObject = (value: unknown): JsonObject => {
   const serialized = JSON.stringify(value);
@@ -12,43 +16,59 @@ const jsonObject = (value: unknown): JsonObject => {
   return JSON.parse(serialized) as JsonObject;
 };
 
+const row = (
+  value: OidcArtifact,
+  prior: OAuthArtifact | null,
+): OAuthArtifact => {
+  const now = new Date().toISOString();
+  return {
+    model: value.model,
+    id: value.id,
+    payload: jsonObject(value.payload),
+    ...(value.expiresAt === undefined
+      ? {}
+      : { expiresAt: value.expiresAt.toISOString() }),
+    ...(typeof value.payload.grantId === "string"
+      ? { grantId: value.payload.grantId }
+      : {}),
+    ...(typeof value.payload.userCode === "string"
+      ? { userCode: value.payload.userCode }
+      : {}),
+    ...(typeof value.payload.uid === "string"
+      ? { uid: value.payload.uid }
+      : {}),
+    ...(typeof value.payload.accountId === "string"
+      ? { accountId: identityId<"user">(value.payload.accountId) }
+      : {}),
+    createdAt: prior?.createdAt ?? now,
+    updatedAt: now,
+    version: prior?.version ?? 0,
+  };
+};
+
 /** Persists oidc-provider artifacts in the Identity database. */
 export const artifactStore = (
   database: IdentityDatabaseAdapter,
 ): OidcArtifactStore => ({
   async upsert(value) {
-    const now = new Date().toISOString();
     const prior = await database.reads.oauthArtifacts.find(
       value.model,
       value.id,
     );
-    const payload = jsonObject(value.payload);
     await database.transaction(async (repositories) => {
-      await repositories.oauthArtifacts.upsert({
-        model: value.model,
-        id: value.id,
-        payload,
-        ...(value.expiresAt === undefined
-          ? {}
-          : { expiresAt: value.expiresAt.toISOString() }),
-        ...(typeof value.payload.grantId === "string"
-          ? { grantId: value.payload.grantId }
-          : {}),
-        ...(typeof value.payload.userCode === "string"
-          ? { userCode: value.payload.userCode }
-          : {}),
-        ...(typeof value.payload.uid === "string"
-          ? { uid: value.payload.uid }
-          : {}),
-        ...(typeof value.payload.accountId === "string"
-          ? {
-              accountId: identityId<"user">(value.payload.accountId),
-            }
-          : {}),
-        createdAt: prior?.createdAt ?? now,
-        updatedAt: now,
-        version: prior?.version ?? 0,
-      });
+      await repositories.oauthArtifacts.upsert(row(value, prior));
+    });
+  },
+
+  async update(value) {
+    return database.transaction(async (repositories) => {
+      const prior = await repositories.oauthArtifacts.find(
+        value.model,
+        value.id,
+      );
+      if (prior === null) return false;
+      await repositories.oauthArtifacts.upsert(row(value, prior));
+      return true;
     });
   },
 

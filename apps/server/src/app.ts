@@ -31,6 +31,8 @@ export interface IdentityServer {
 export interface BuildOptions {
   /** Fastify logger setting; tests turn it off. */
   readonly logger?: boolean;
+  /** Replaces the outbound fetch for client metadata documents in tests. */
+  readonly fetch?: typeof globalThis.fetch;
 }
 
 export const buildServer = async (
@@ -69,6 +71,7 @@ export const buildServer = async (
         { error: error instanceof Error ? error.message : String(error) },
         message,
       ),
+    options.fetch,
   );
   try {
     await identity.oidc.registerHttp(app);

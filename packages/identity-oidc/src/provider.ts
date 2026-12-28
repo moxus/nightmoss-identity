@@ -2,7 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import formbody from "@fastify/formbody";
 import rateLimit from "@fastify/rate-limit";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { failureWindow } from "@nightmoss-identity/http-kit";
+import type {
+  FastifyInstance,
+  FastifyReply,
+  FastifyRequest,
+  HTTPMethods,
+} from "fastify";
 import Provider, {
   type Client,
   type Configuration,
@@ -27,6 +33,7 @@ import {
 import {
   DEFAULT_NATIVE_REDIRECT_SCHEMES,
   DynamicRegistrationError,
+  publicClientRedirects,
   registerPublicClient,
 } from "./registration.js";
 import {
@@ -41,6 +48,7 @@ import type {
   IdentityOidcAuditEvent,
   IdentityOidcOptions,
   IdentityOidcRuntime,
+  OidcArtifact,
   OidcArtifactStore,
 } from "./types.js";
 
@@ -92,6 +100,18 @@ interface OidcContext {
   readonly oidc?: {
     readonly client?: Client & Readonly<Record<string, unknown>>;
     readonly params?: { readonly scope?: string };
+  };
+}
+
+/** What the session checks read from oidc-provider's current request. */
+interface SessionContext {
+  readonly oidc?: {
+    readonly result?: {
+      readonly login?: {
+        readonly accountId?: string;
+        readonly authenticationVersion?: unknown;
+      };
+    };
   };
 }
 
@@ -447,42 +467,6 @@ const createMetadataFetch = (
   return { fetch, recentlyFailed };
 };
 
-const FAILURE_WINDOW_MS = 15 * 60 * 1_000;
-const FAILURE_ENTRIES = 10_000;
-
-/**
- * Counts failures per key inside a fixed window that starts with the first
- * failure. Once the limit is reached the key stays blocked until the window
- * ends. Memory is bounded; state is per process.
- */
-const failureWindow = (limit: number, now: () => number = Date.now) => {
-  const entries = new Map<string, { count: number; until: number }>();
-  const live = (key: string) => {
-    const entry = entries.get(key);
-    if (entry === undefined) return undefined;
-    if (entry.until > now()) return entry;
-    entries.delete(key);
-    return undefined;
-  };
-  return {
-    blocked: (key: string): boolean => (live(key)?.count ?? 0) >= limit,
-    fail(key: string): void {
-      const entry = live(key);
-      entries.delete(key);
-      entries.set(key, {
-        count: (entry?.count ?? 0) + 1,
-        until: entry?.until ?? now() + FAILURE_WINDOW_MS,
-      });
-      while (entries.size > FAILURE_ENTRIES) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        entries.delete(oldest);
-      }
-    },
-    clear: (key: string): void => void entries.delete(key),
-  };
-};
-
 const loginKey = (login: string): string =>
   login.normalize("NFKC").trim().toLowerCase().slice(0, 320);
 
@@ -531,6 +515,8 @@ interface SecondFactorTicket {
   readonly authenticationVersion: number;
   readonly accountId: string;
   readonly login: string;
+  /** The second-factor setup shown in this interaction, if one was started. */
+  readonly enrollment?: string;
 }
 
 const SECOND_FACTOR_TICKET_MS = 5 * 60 * 1_000;
@@ -553,6 +539,7 @@ const secondFactorTicket = (
       a: ticket.accountId,
       v: ticket.authenticationVersion,
       l: ticket.login,
+      t: ticket.enrollment,
       u: uid,
       e: Date.now() + SECOND_FACTOR_TICKET_MS,
     }),
@@ -596,7 +583,12 @@ const readSecondFactorTicket = (
       typeof value["a"] === "string" &&
       typeof value["v"] === "number" && Number.isSafeInteger(value["v"]) &&
       typeof value["l"] === "string"
-      ? { accountId: value["a"], login: value["l"], authenticationVersion: value["v"] }
+      ? {
+          accountId: value["a"],
+          login: value["l"],
+          authenticationVersion: value["v"],
+          ...(typeof value["t"] === "string" ? { enrollment: value["t"] } : {}),
+        }
       : null;
   } catch {
     return null;
@@ -679,14 +671,72 @@ export const createIdentityOidcRuntime = (
       client["managed_by"] !== MANAGED_APPLICATION &&
       managedServiceAccountId(client) === undefined);
   const metadataFetch = createMetadataFetch(options.fetch);
+  /** Asks whether the address behind the current request may cause a fetch. */
+  const fetchBudget = new AsyncLocalStorage<() => Promise<boolean>>();
   const hashedArtifacts = withHashedTokenIds(artifacts);
   // Serialize redemption of a single credential within this process. Storage
   // also enforces single use across issuer instances.
   const lockCredential = keyedLock();
   const tokenRequest = new AsyncLocalStorage<Map<string, () => void>>();
+  // Sign-in sessions belong to the credentials they were created with. The
+  // version is stored next to the session, because deleting its row is not
+  // enough: oidc-provider writes a session back at the end of every request,
+  // also when the account was recovered while that request was running.
+  const loadedSessions = new WeakMap<object, OidcArtifact>();
+  const isCurrent = async (accountId: unknown, version: unknown) => {
+    if (typeof accountId !== "string" || typeof version !== "number") return false;
+    const account = await accounts.findAccountById(accountId);
+    return account?.status === "active" && (account.authenticationVersion ?? 0) === version;
+  };
+  const currentSession = async (found: OidcArtifact | null) =>
+    found === null || found.payload.accountId === undefined ||
+    await isCurrent(found.payload.accountId, found.payload["authenticationVersion"])
+      ? found
+      : null;
+  const saveSession = async (value: OidcArtifact): Promise<void> => {
+    const context = Provider.ctx as (SessionContext & object) | undefined;
+    const loaded = context && loadedSessions.get(context);
+    const { accountId } = value.payload;
+    const login = context?.oidc?.result?.login;
+    const authenticationVersion =
+      login !== undefined && login.accountId === accountId
+        ? login.authenticationVersion
+        : loaded?.payload.accountId === accountId
+          ? loaded?.payload["authenticationVersion"]
+          : undefined;
+    const bound = {
+      ...value,
+      payload: {
+        ...value.payload,
+        ...(accountId === undefined ? {} : { authenticationVersion }),
+      },
+    };
+    if (loaded?.id === value.id) await hashedArtifacts.update(bound);
+    else await hashedArtifacts.upsert(bound);
+  };
   const providerArtifacts: OidcArtifactStore = {
     ...hashedArtifacts,
+    upsert: (value) =>
+      value.model === "Session" ? saveSession(value) : hashedArtifacts.upsert(value),
+    async findByUid(model, uid) {
+      const found = await hashedArtifacts.findByUid(model, uid);
+      return model === "Session" ? currentSession(found) : found;
+    },
     async find(model, id) {
+      if (model === "Session") {
+        const session = await currentSession(await hashedArtifacts.find(model, id));
+        if (session !== null && Provider.ctx !== undefined)
+          loadedSessions.set(Provider.ctx, session);
+        return session;
+      }
+      if (model === "Interaction") {
+        const interaction = await hashedArtifacts.find(model, id);
+        const login = (interaction?.payload as SessionContext["oidc"])?.result?.login;
+        // A login proven before a credential change cannot be resumed after it.
+        return login === undefined || await isCurrent(login.accountId, login.authenticationVersion)
+          ? interaction
+          : null;
+      }
       const held = tokenRequest.getStore();
       const key = model + ":" + id;
       if ((model === "AuthorizationCode" || model === "RefreshToken") && held !== undefined && !held.has(key)) {
@@ -737,6 +787,21 @@ export const createIdentityOidcRuntime = (
       return false;
     },
   ));
+  const hasPublicRedirects = (client: Client): boolean => {
+    try {
+      // The provider has already applied the rules of the application type.
+      publicClientRedirects(
+        client.redirectUris ?? [],
+        client.postLogoutRedirectUris,
+        "native",
+        options.nativeRedirectSchemes,
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof DynamicRegistrationError) return false;
+      throw error;
+    }
+  };
   async function consentPermitted(details: InteractionDetails) {
     const indicators = new Set([
       ...[details.params.resource ?? []].flat(),
@@ -898,7 +963,8 @@ export const createIdentityOidcRuntime = (
         allowFetch: async (_ctx: unknown, clientId: string) => {
           if (metadataFetch.recentlyFailed(clientId)) return false;
           try {
-            return await options.allowClientMetadataUrl(new URL(clientId));
+            if (!await options.allowClientMetadataUrl(new URL(clientId))) return false;
+            return await fetchBudget.getStore()?.() ?? true;
           } catch {
             return false;
           }
@@ -912,7 +978,8 @@ export const createIdentityOidcRuntime = (
             (value) =>
               value === "authorization_code" || value === "refresh_token",
           ) &&
-          (client.responseTypes ?? []).every((value) => value === "code"),
+          (client.responseTypes ?? []).every((value) => value === "code") &&
+          hasPublicRedirects(client),
       },
       resourceIndicators: {
         enabled: true,
@@ -1217,15 +1284,39 @@ export const createIdentityOidcRuntime = (
           }
         };
 
-        const tokenLimit = scope.createRateLimit({ max: 60, timeWindow: "1 minute" });
+        /** A per-address budget; answers the request once it is spent. */
+        const withinBudget = (max: number) => {
+          const limit = scope.createRateLimit({ max, timeWindow: "1 minute" });
+          return async (request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
+            const budget = await limit(request);
+            if (budget.isAllowed || !budget.isExceeded) return true;
+            reply
+              .code(429)
+              .header("cache-control", "no-store")
+              .send({ error: "temporarily_unavailable" });
+            return false;
+          };
+        };
+
+        // Any endpoint that takes a client id can trigger an outbound metadata
+        // fetch, so all of them share one budget for documents not yet known.
+        const metadataLimit = scope.createRateLimit({
+          max: 30,
+          timeWindow: "1 minute",
+        });
+        scope.addHook("onRequest", (request, _reply, done) => {
+          fetchBudget.run(async () => {
+            const budget = await metadataLimit(request);
+            return budget.isAllowed || !budget.isExceeded;
+          }, done);
+        });
+
+        const tokenBudget = withinBudget(60);
         scope.route({
           method: "POST",
           url: `${options.issuerPath}/token`,
           onRequest: async (request, reply) => {
-            const budget = await tokenLimit(request);
-            if (!budget.isAllowed && budget.isExceeded) {
-              return reply.code(429).header("cache-control", "no-store").send({ error: "temporarily_unavailable" });
-            }
+            if (!await tokenBudget(request, reply)) return reply;
             const held = new Map<string, () => void>();
             try {
               await tokenRequest.run(held, () =>
@@ -1238,34 +1329,40 @@ export const createIdentityOidcRuntime = (
           handler: async () => undefined,
         });
 
-        // Every authorization request for a URL client id can trigger an
-        // outbound metadata fetch, so the endpoint has its own budget.
-        const authorizationLimit = scope.createRateLimit({
-          max: 60,
-          timeWindow: "1 minute",
-        });
-        scope.route({
-          method: ["GET", "POST"],
-          url: `${options.issuerPath}/auth`,
-          onRequest: async (request, reply) => {
-            const budget = await authorizationLimit(request);
-            if (!budget.isAllowed && budget.isExceeded) {
-              return reply
-                .code(429)
-                .header("cache-control", "no-store")
-                .send({ error: "temporarily_unavailable" });
-            }
-            await delegateToProvider(request, reply);
-          },
-          handler: async () => undefined,
-        });
-
-        scope.route({
-          method: ["GET", "POST", "OPTIONS"],
-          url: `${options.issuerPath}/*`,
-          onRequest: (request, reply) => delegateToProvider(request, reply),
-          handler: async () => undefined,
-        });
+        // The provider's own router also matches other spellings of a path
+        // (letter case, trailing slash). Only exact paths are passed on, so no
+        // spelling gets around a budget.
+        const providerRoutes: readonly {
+          readonly method: HTTPMethods[];
+          readonly path: string;
+          readonly max?: number;
+        }[] = [
+          { method: ["GET", "POST"], path: "/auth", max: 60 },
+          { method: ["GET"], path: "/auth/:uid(^[\\w-]+$)", max: 120 },
+          { method: ["POST"], path: "/request", max: 60 },
+          { method: ["POST"], path: "/token/revocation", max: 60 },
+          { method: ["GET", "POST"], path: "/me" },
+          { method: ["GET"], path: "/jwks" },
+          { method: ["GET", "POST"], path: "/session/end" },
+          { method: ["POST"], path: "/session/end/confirm" },
+          { method: ["GET"], path: "/session/end/success" },
+          // Preflight requests of browser applications.
+          ...["/token", "/token/revocation", "/request", "/me", "/jwks"].map(
+            (path) => ({ method: ["OPTIONS" as const], path }),
+          ),
+        ];
+        for (const { method, path, max } of providerRoutes) {
+          const budget = max === undefined ? undefined : withinBudget(max);
+          scope.route({
+            method,
+            url: `${options.issuerPath}${path}`,
+            onRequest: async (request, reply) => {
+              if (budget !== undefined && !await budget(request, reply)) return reply;
+              await delegateToProvider(request, reply);
+            },
+            handler: async () => undefined,
+          });
+        }
         for (const [path, alias] of discoveryAliases) {
           scope.route({
             method: ["GET", "OPTIONS"],
@@ -1411,7 +1508,12 @@ export const createIdentityOidcRuntime = (
               (options.secureCookies ? "; Secure" : ""),
           );
           const result: InteractionResults = {
-            login: { accountId, amr },
+            login: {
+              accountId,
+              amr,
+              // Binds the session to the credentials that were checked.
+              authenticationVersion: authenticationVersion ?? 0,
+            },
           };
           reply.hijack();
           await provider.interactionFinished(request.raw, reply.raw, result, {
@@ -1532,26 +1634,31 @@ export const createIdentityOidcRuntime = (
             const secondFactor = options.secondFactor;
             if (secondFactor !== undefined) {
               const proof = { accountId: account.id, login, authenticationVersion: account.authenticationVersion ?? 0 };
+              const enrolled = await secondFactor.isEnrolled(account.id);
+              const setup = !enrolled && options.requireSecondFactor
+                ? await secondFactor.beginEnrollment(account.id, login, account.authenticationVersion)
+                : undefined;
               const page = {
                 branding,
                 csrf: csrfToken(options.csrfKey, uid, cookie),
                 ticket: secondFactorTicket(
                   options.csrfKey,
                   "password",
-                  proof,
+                  setup === undefined ? proof : { ...proof, enrollment: setup.enrollment },
                   uid,
                   cookie,
                 ),
               };
-              const html = (await secondFactor.isEnrolled(account.id))
+              const html = enrolled
                 ? secondFactorPage({
                     ...page,
                     action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor`,
                   })
-                : options.requireSecondFactor
+                : setup !== undefined
                   ? secondFactorEnrollmentPage({
                       ...page,
-                      ...(await secondFactor.beginEnrollment(account.id, login, account.authenticationVersion)),
+                      secret: setup.secret,
+                      uri: setup.uri,
                       action: `${interactionRoot}/${encodeURIComponent(uid)}/second-factor/enroll`,
                       required: options.requireSecondFactor,
                     })
@@ -1652,10 +1759,21 @@ export const createIdentityOidcRuntime = (
               return;
             }
             if (choice !== "enroll") return reply.headers(step.headers).code(400).send("Invalid choice");
+            const setup = await step.secondFactor.beginEnrollment(accountId, login, step.proof.authenticationVersion);
             return reply.headers(step.headers).type("text/html; charset=utf-8").send(
               secondFactorEnrollmentPage({
                 ...step.page,
-                ...(await step.secondFactor.beginEnrollment(accountId, login, step.proof.authenticationVersion)),
+                // The secret travels with this form, so a setup started
+                // elsewhere neither learns nor replaces it.
+                ticket: secondFactorTicket(
+                  options.csrfKey,
+                  "password",
+                  { ...step.proof, enrollment: setup.enrollment },
+                  step.uid,
+                  step.cookie,
+                ),
+                secret: setup.secret,
+                uri: setup.uri,
                 action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor/enroll`,
                 required: false,
               }),
@@ -1705,7 +1823,13 @@ export const createIdentityOidcRuntime = (
           async (request, reply) => {
             const step = await secondFactorStep(request, reply, "password");
             if (step === null) return reply;
-            const { accountId, login } = step.proof;
+            const { enrollment, ...proof } = step.proof;
+            const { accountId, login, authenticationVersion } = proof;
+            if (enrollment === undefined)
+              return reply
+                .headers(step.headers)
+                .code(400)
+                .send("Sign-in step is not expected; start again");
             if (await step.secondFactor.isEnrolled(accountId))
               return reply
                 .headers(step.headers)
@@ -1713,20 +1837,29 @@ export const createIdentityOidcRuntime = (
                 .send("Two-step verification is already set up");
             const codes = await step.secondFactor.confirmEnrollment(
               accountId,
+              enrollment,
               step.code,
-              step.proof.authenticationVersion,
+              authenticationVersion,
             );
             reply.headers(step.headers).type("text/html; charset=utf-8");
-            if (codes === null)
+            if (codes === null) {
+              const { secret, uri } = await step.secondFactor.resumeEnrollment(
+                accountId,
+                login,
+                enrollment,
+                authenticationVersion,
+              );
               return reply.code(401).send(
                 secondFactorEnrollmentPage({
                   ...step.page,
-                  ...(await step.secondFactor.beginEnrollment(accountId, login, step.proof.authenticationVersion)),
+                  secret,
+                  uri,
                   action: `${interactionRoot}/${encodeURIComponent(step.uid)}/second-factor/enroll`,
                   required: options.requireSecondFactor,
                   error: "That code is not valid.",
                 }),
               );
+            }
             return reply.send(
               recoveryCodesPage({
                 branding: step.page.branding,
@@ -1734,7 +1867,7 @@ export const createIdentityOidcRuntime = (
                 ticket: secondFactorTicket(
                   options.csrfKey,
                   "verified",
-                  step.proof,
+                  proof,
                   step.uid,
                   step.cookie,
                 ),

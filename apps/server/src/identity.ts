@@ -116,6 +116,7 @@ export const initializeIdentity = async (
   config: IdentityServerConfig,
   audit: (event: IdentityOidcAuditEvent) => void = () => undefined,
   warn: (message: string, error: unknown) => void = () => undefined,
+  fetch?: typeof globalThis.fetch,
 ): Promise<Identity> => {
   const directory = await openDirectory(config);
   try {
@@ -182,6 +183,7 @@ export const initializeIdentity = async (
         refreshTokenTtlSeconds: config.refreshTokenTtlSeconds,
         refreshTokenRetryGraceSeconds: config.refreshTokenRetryGraceSeconds,
         audit,
+        ...(fetch === undefined ? {} : { fetch }),
       },
     );
     const sweep = (): void => {

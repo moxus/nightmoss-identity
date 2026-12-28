@@ -44,7 +44,8 @@ People
   user demote --login <login>
         Remove the administrator role. The last administrator is protected.
   user recover --login <login>
-        Prints a one-time recovery credential; resets password and second factor.
+        Prints a one-time recovery credential. The current password ends now,
+        the second factor when the credential is redeemed.
   user disable --login <login>
   user enable --login <login>
 

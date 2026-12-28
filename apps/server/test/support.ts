@@ -78,13 +78,17 @@ export const start = async (
     readonly issuer?: string;
     readonly environment?: Record<string, string>;
     readonly directory?: string;
+    readonly fetch?: typeof globalThis.fetch;
   } = {},
 ): Promise<Harness> => {
   const issuer = input.issuer ?? "https://id.example.test";
   const directory = input.directory ?? (await temporaryDirectory(t));
   const environment = environmentFor(directory, issuer, input.environment);
   const config = loadConfig(environment);
-  const server = await buildServer(config, { logger: false });
+  const server = await buildServer(config, {
+    logger: false,
+    ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
+  });
   t.after(() => server.close());
   await server.app.ready();
   return {

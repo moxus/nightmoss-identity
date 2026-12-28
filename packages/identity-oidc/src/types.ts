@@ -15,18 +15,36 @@ export interface IdentityAccount {
   readonly authenticationVersion?: number;
 }
 
+export interface IdentityEnrollment {
+  readonly secret: string;
+  readonly uri: string;
+  /** The secret in a form only the implementation can read; travels in the form. */
+  readonly enrollment: string;
+}
+
 /** Second login factor (authenticator app) offered after the password. */
 export interface IdentitySecondFactor {
   isEnrolled(accountId: string): Promise<boolean>;
-  /** Starts or resumes an enrolment that is not yet a login requirement. */
+  /**
+   * Starts an enrolment with a new secret on every call. It is not yet a login
+   * requirement.
+   */
   beginEnrollment(
     accountId: string,
     login: string,
     authenticationVersion?: number,
-  ): Promise<{ readonly secret: string; readonly uri: string }>;
+  ): Promise<IdentityEnrollment>;
+  /** Shows the enrolment again that `beginEnrollment` returned. */
+  resumeEnrollment(
+    accountId: string,
+    login: string,
+    enrollment: string,
+    authenticationVersion?: number,
+  ): Promise<IdentityEnrollment>;
   /** Returns one-time recovery codes, or null when the code was wrong. */
   confirmEnrollment(
     accountId: string,
+    enrollment: string,
     code: string,
     authenticationVersion?: number,
   ): Promise<readonly string[] | null>;
@@ -55,6 +73,11 @@ export interface OidcArtifact {
  */
 export interface OidcArtifactStore {
   upsert(value: OidcArtifact): Promise<void>;
+  /**
+   * Replaces an artifact only while it still exists, atomically, so that a late
+   * write cannot bring back what was revoked meanwhile. Returns false otherwise.
+   */
+  update(value: OidcArtifact): Promise<boolean>;
   find(model: string, id: string): Promise<OidcArtifact | null>;
   findByUserCode(model: string, userCode: string): Promise<OidcArtifact | null>;
   findByUid(model: string, uid: string): Promise<OidcArtifact | null>;

@@ -457,6 +457,14 @@ test("bearer credentials and client secrets are stored only as digests", async (
       });
       await inner.upsert(value);
     },
+    update: async (value) => {
+      written.push({
+        model: value.model,
+        id: value.id,
+        payload: JSON.stringify(value.payload),
+      });
+      return inner.update(value);
+    },
     find: (model, id) => inner.find(model, id),
     findByUserCode: (model, code) => inner.findByUserCode(model, code),
     findByUid: (model, uid) => inner.findByUid(model, uid),
@@ -849,6 +857,11 @@ test("an enrolled second factor is required and can be set up during login", asy
   let authenticationVersion = 0;
   const enrolled = new Set<string>();
   const pending = new Set<string>();
+  const started = {
+    secret: "JBSWY3DPEHPK3PXP",
+    uri: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP",
+    enrollment: "sealed-setup",
+  };
   const events: IdentityOidcAuditEvent[] = [];
   const app = await start(t, new InMemoryOidcArtifactStore(), {
     staticClients: brandedClients,
@@ -858,9 +871,14 @@ test("an enrolled second factor is required and can be set up during login", asy
       isEnrolled: async (accountId) => enrolled.has(accountId),
       beginEnrollment: async (accountId) => {
         pending.add(accountId);
-        return { secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP" };
+        return started;
       },
-      confirmEnrollment: async (accountId, code) => {
+      resumeEnrollment: async (_accountId, _login, enrollment) => {
+        assert.equal(enrollment, started.enrollment);
+        return started;
+      },
+      confirmEnrollment: async (accountId, enrollment, code) => {
+        assert.equal(enrollment, started.enrollment);
         if (!pending.has(accountId) || code !== "111111") return null;
         enrolled.add(accountId);
         return ["AAAAA-BBBBB"];
@@ -913,6 +931,9 @@ test("an enrolled second factor is required and can be set up during login", asy
   assert.equal(opted.response.statusCode, 200, opted.response.body);
   assert.match(opted.response.body, /<span>JBSW<\/span><span>Y3DP<\/span><span>EHPK<\/span><span>3PXP<\/span>/u);
   assert.match(opted.response.body, /<svg class="qr"/u);
+  // Nothing can be confirmed before a setup was started in this interaction.
+  const early = await post(first.cookies, `${first.loginUrl}/second-factor/enroll`, firstPassword.response.body, { code: "111111" });
+  assert.equal(early.statusCode, 400, early.body);
   const wrongSetup = await post(first.cookies, `${first.loginUrl}/second-factor/enroll`, opted.response.body, { code: "000000" });
   assert.equal(wrongSetup.statusCode, 401, wrongSetup.body);
   assert.match(wrongSetup.body, /<svg class="qr"/u);
@@ -966,7 +987,8 @@ test("a required second factor forces enrolment", async (t) => {
     requireSecondFactor: true,
     secondFactor: {
       isEnrolled: async () => false,
-      beginEnrollment: async () => ({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/x" }),
+      beginEnrollment: async () => ({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/x", enrollment: "sealed-setup" }),
+      resumeEnrollment: async () => assert.fail("not expected"),
       confirmEnrollment: async () => null,
       verify: async () => false,
     },
