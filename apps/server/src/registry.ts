@@ -356,10 +356,24 @@ export class IdentityRegistry {
     await this.#requirePerson(userId);
     const { items } = await this.listResources();
     const resources = items.filter(item => item.source !== "builtin");
-    return { items: await Promise.all(resources.map(async ({ name }) => ({
+    const assignments = await Promise.all(resources.map(async ({ name }) => ({
       name, mode: await this.#mode(name),
       assigned: await this.#database.reads.oauthArtifacts.find(MEMBERS(name), userId) !== null,
-    }))) };
+    })));
+    // The administrator role, not an assignment, opens the management API.
+    const builtin = await this.#isAdministrator(userId)
+      ? [{ name: this.#builtinResource.name, mode: "administrator" as const, assigned: false }]
+      : [];
+    return { items: [...builtin, ...assignments] };
+  }
+
+  async #isAdministrator(userId: UserId): Promise<boolean> {
+    const [user, assignment] = await Promise.all([
+      this.#database.reads.users.findById(userId),
+      this.#database.reads.administratorAssignments.findByUserId(userId),
+    ]);
+    return user?.kind === "human" && user.status === "active" &&
+      isActiveIdentityAdministratorAssignment(assignment);
   }
 
   public async setAccessMode(actor: UserId, name: string, mode: unknown) {

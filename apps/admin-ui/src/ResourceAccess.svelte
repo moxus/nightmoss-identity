@@ -5,7 +5,8 @@
   import AsyncPanel from "./AsyncPanel.svelte";
 
   type Mode = "assigned" | "all-people";
-  type Assignment = { name: string; mode: Mode; assigned: boolean };
+  /** "administrator" marks the built-in management API, which the role opens without an assignment. */
+  type Assignment = { name: string; mode: Mode | "administrator"; assigned: boolean };
   let { api, target, removing, remove, cancel, close, clearNotice }: {
     api: AdminRequest;
     target: { person: string } | { resource: string };
@@ -114,7 +115,7 @@
           <li>
             <div class="record-content">
               <a href={"#resources/id/" + segment(entry.name)}>{entry.name}</a>
-              <small>{entry.mode === "all-people" ? "All people have access" : entry.assigned ? "Assigned" : "No access"}</small>
+              <small>{entry.mode === "administrator" ? "Access through administrator role" : entry.mode === "all-people" ? "All people have access" : entry.assigned ? "Assigned" : "No access"}</small>
             </div>
             {#if entry.mode === "assigned"}
               {#if entry.assigned}

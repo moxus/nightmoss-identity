@@ -108,7 +108,9 @@ In **Resources → resource → People with access**, choose **Assigned people o
 or **All people** and manage the same assignments. You can prepare the assignment
 list before changing an open resource to assigned-only. Service accounts keep
 their existing client and scope bindings. The built-in management API checks the
-person's Identity administrator role separately.
+person's Identity administrator role instead. Active administrators therefore see
+`identity-management` in their list as a read-only entry (`"mode":"administrator"` in
+the API). The role gives no access to other resources.
 
 New resources default to assigned-only: **nobody can use a new resource until you
 assign people or open it to everyone.** Resources that existed before per-person access

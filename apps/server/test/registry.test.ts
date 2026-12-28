@@ -260,8 +260,16 @@ test("resource access is shared by person and resource, audited and migrated onc
     const res = await h.app.inject({ method, url: path + "/" + id, headers });
     assert.equal(res.statusCode, 200, res.body);
     assert.deepEqual((await check("/v1/users/" + id + "/resource-access")).items,
-      [{ name: "orders", mode: "assigned", assigned: method === "PUT" }]);
+      [
+        { name: "identity-management", mode: "administrator", assigned: false },
+        { name: "orders", mode: "assigned", assigned: method === "PUT" },
+      ]);
   }
+  const member = await h.app.inject({ method: "POST", url: "/v1/users", headers, payload: { login: "member@example.test", displayName: "Member" } });
+  assert.equal(member.statusCode, 201, member.body);
+  const memberId = member.json().user?.id ?? member.json().id;
+  assert.deepEqual((await check("/v1/users/" + memberId + "/resource-access")).items,
+    [{ name: "orders", mode: "assigned", assigned: false }]);
   const events = (await check("/v1/audit")).items as { type: string }[];
   assert.equal(events.filter(e => e.type === "identity.resource.access.granted").length, 1);
   assert.equal(events.filter(e => e.type === "identity.resource.access.revoked").length, 1);
