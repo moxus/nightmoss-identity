@@ -1,4 +1,5 @@
 import { identityPage as layout, type LoginBranding } from "@nightmoss-identity/http-kit/identity-page";
+import qrcode from "qrcode-generator";
 
 const escapeHtml = (value: string): string =>
   value
@@ -7,6 +8,20 @@ const escapeHtml = (value: string): string =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+
+/** Inline SVG, so the page needs neither scripts nor an image source in its CSP. */
+const qrCode = (value: string): string => {
+  const code = qrcode(0, "M");
+  code.addData(value);
+  code.make();
+  const modules = code.getModuleCount();
+  const size = modules + 8; // four quiet modules on each side
+  let path = "";
+  for (let row = 0; row < modules; row += 1)
+    for (let column = 0; column < modules; column += 1)
+      if (code.isDark(row, column)) path += `M${column + 4} ${row + 4}h1v1h-1z`;
+  return `<svg class="qr" role="img" aria-label="QR code for your authenticator app" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h${size}v${size}H0z"/><path fill="#000" d="${path}"/></svg>`;
+};
 
 /** Where a redirect really leads: host for web, scheme for native callbacks. */
 const redirectHost = (value: string): string => {
@@ -116,14 +131,15 @@ export const secondFactorEnrollmentPage = (input: {
     "Set up two-step verification",
     `
   <h1>Set up two-step verification</h1>
-  <p>${input.required ? "This deployment requires a second sign-in step. " : ""}Add this account to an authenticator app, then enter the code it shows.</p>
-  <p class="detail">Setup key<br><strong class="target">${escapeHtml(input.secret.replace(/(.{4})/gu, "$1 ").trim())}</strong></p>
+  <p>${input.required ? "This deployment requires a second sign-in step. " : ""}Scan this QR code with 1Password or another authenticator app, then enter the code it shows.</p>
+  ${qrCode(input.uri)}
+  <p class="detail">Can't scan it? Enter this setup key as a one-time password in your app:<br><code class="setup-key">${(input.secret.match(/.{1,4}/gu) ?? []).map((group) => `<span>${escapeHtml(group)}</span>`).join("")}</code></p>
   <p class="detail"><a href="${escapeHtml(input.uri)}">Open in an authenticator app on this device</a></p>
   ${input.error === undefined ? "" : `<p class="error" role="alert">${escapeHtml(input.error)}</p>`}
   <form method="post" action="${escapeHtml(input.action)}">
     <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">
     <input type="hidden" name="ticket" value="${escapeHtml(input.ticket)}">
-    <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="6"></label>
+    <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="16"></label>
     <div class="actions"><button type="submit">Turn on</button></div>
   </form>`, input.branding,
   );

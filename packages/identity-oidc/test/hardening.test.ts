@@ -911,9 +911,11 @@ test("an enrolled second factor is required and can be set up during login", asy
   const firstPassword = await signIn(app, first.cookies, first.loginUrl, {});
   const opted = { response: await post(first.cookies, `${first.loginUrl}/second-factor/choice`, firstPassword.response.body, { choice: "enroll" }) };
   assert.equal(opted.response.statusCode, 200, opted.response.body);
-  assert.match(opted.response.body, /JBSW Y3DP EHPK 3PXP/u);
+  assert.match(opted.response.body, /<span>JBSW<\/span><span>Y3DP<\/span><span>EHPK<\/span><span>3PXP<\/span>/u);
+  assert.match(opted.response.body, /<svg class="qr"/u);
   const wrongSetup = await post(first.cookies, `${first.loginUrl}/second-factor/enroll`, opted.response.body, { code: "000000" });
   assert.equal(wrongSetup.statusCode, 401, wrongSetup.body);
+  assert.match(wrongSetup.body, /<svg class="qr"/u);
   const setup = await post(first.cookies, `${first.loginUrl}/second-factor/enroll`, opted.response.body, { code: "111111" });
   assert.equal(setup.statusCode, 200, setup.body);
   assert.match(setup.body, /AAAAA-BBBBB/u);

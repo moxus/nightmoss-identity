@@ -38,6 +38,8 @@ export function identityPage(title: string, body: string, branding?: LoginBrandi
     .error, .warning { padding: 12px 16px; border-left: 3px solid var(--signal); background: var(--tint); color: var(--ink); }
     .warning { border-color: var(--ink); }
     .codes { columns: 2; padding-left: 1.3rem; }
+    .qr { display: block; width: 100%; max-width: 15rem; margin-block: 16px; }
+    .setup-key { user-select: all; -webkit-user-select: all; } .setup-key span { display: inline-block; margin-right: .5em; }
     details { margin-block: 16px; } summary { cursor: pointer; }
   </style>
 </head><body><div id="app">
