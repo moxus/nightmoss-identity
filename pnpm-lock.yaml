@@ -720,8 +720,8 @@ packages:
   koa-compose@4.1.0:
     resolution: {integrity: sha512-8ODW8TrDuMYvXRwra/Kh7/rJo9BtOfPc6qO8eAfC80CnCvSjSl0bkRM24X6/XBBEyj0v1nRUQ1LyOy3dbqOWXw==}
 
-  koa@3.3.0:
-    resolution: {integrity: sha512-NdsWJYxVzUuYt718DtEQRhUXqqsAPA4VlaUGrlidjh/T2TP/4OQXqQg4ouUHfHD9f+tgmwLZWPm+JQLgqM9YbA==}
+  koa@3.3.1:
+    resolution: {integrity: sha512-SzMFStC6+LiumxgcdTxpmQgk9W8W2Ci40fP5i7E0x1Lep7r6e6MJ52xBd5w8gkXHhpW8EFQVaLJ4bDEVERRgpA==}
     engines: {node: '>= 18'}
 
   light-my-request@6.8.1:
@@ -1203,11 +1203,11 @@ snapshots:
     dependencies:
       vary: 1.1.2
 
-  '@koa/router@15.7.2(koa@3.3.0)':
+  '@koa/router@15.7.2(koa@3.3.1)':
     dependencies:
       debug: 4.4.3
       http-errors: 2.0.1
-      koa: 3.3.0
+      koa: 3.3.1
       koa-compose: 4.1.0
       path-to-regexp: 8.4.2
     transitivePeerDependencies:
@@ -1575,7 +1575,7 @@ snapshots:
 
   koa-compose@4.1.0: {}
 
-  koa@3.3.0:
+  koa@3.3.1:
     dependencies:
       accepts: 1.3.8
       content-disposition: 1.0.1
@@ -1703,12 +1703,12 @@ snapshots:
   oidc-provider@9.10.0:
     dependencies:
       '@koa/cors': 5.0.0
-      '@koa/router': 15.7.2(koa@3.3.0)
+      '@koa/router': 15.7.2(koa@3.3.1)
       debug: 4.4.3
       eta: 4.6.0
       jose: 6.2.18
       jsesc: 3.1.0
-      koa: 3.3.0
+      koa: 3.3.1
       nanoid: 6.0.2
       quick-lru: 7.3.0
       raw-body: 4.0.0
