@@ -98,9 +98,7 @@ export const buildServer = async (
       basePath,
       users: identity.lifecycle,
       registry: identity.registry,
-      ...(identity.serviceAccounts === undefined
-        ? {}
-        : { serviceAccounts: identity.serviceAccounts }),
+      serviceAccounts: identity.serviceAccounts,
       accessTokens,
       allowedClientIds: MANAGEMENT_CLIENT_IDS,
       authorizeBrowserRequest: adminSessions.authorizeRequest,

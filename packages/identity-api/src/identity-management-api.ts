@@ -626,8 +626,8 @@ export async function registerIdentityManagementApi(
               type: "object",
               properties: {
                 clientName: { type: "string", minLength: 1, maxLength: 200 },
-                // Name of a resource the deployment configured for service
-                // accounts; the service rejects unknown names and scopes.
+                // Name of a resource registered for service accounts; the
+                // service rejects unknown names and scopes.
                 resource: { type: "string", pattern: "^[a-z][a-z0-9-]{0,62}$" },
                 scopes: {
                   type: "array",

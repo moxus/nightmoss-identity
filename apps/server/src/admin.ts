@@ -6,8 +6,15 @@
  * data directory is therefore the authorization.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { identityId, type UserId } from "@nightmoss-identity/identity-core";
+import {
+  identityId,
+  type IdentityAuditEvent,
+  type Page,
+  type PageRequest,
+  type UserId,
+} from "@nightmoss-identity/identity-core";
 import {
   IdentityServiceError,
   normalizeLogin,
@@ -17,61 +24,242 @@ import { openDirectory, type IdentityDirectoryServices } from "./identity.js";
 
 const USAGE = `Usage: idctl <command> [options]
 
+Every command except bootstrap-admin and hash-secret acts as an administrator:
+pass --as <administrator login> or set IDENTITY_ADMIN_LOGIN.
+
 Setup
   bootstrap-admin --login <login> --name <display name>
         Create the first administrator. Reads the password from standard
         input (first line), or prompts for it on a terminal.
-  hash-secret [--generate]
-        Print the "sha256:" digest for a configured client's secret. Reads the
-        secret from standard input, or creates one with --generate.
 
-People (need --as <administrator login>, or IDENTITY_ADMIN_LOGIN)
+People
   user list
+  user show --login <login>
+        Also tells whether the person is an administrator.
   user add --login <login> --name <display name>
         Prints a one-time setup credential for the new person.
-  resource access --resource <name> [--mode assigned|all-people]
-  user access --login <login>
-  user grant --login <login> --resource <name>
-  user revoke --login <login> --resource <name>
+  user update --login <login> [--new-login <login>] [--name <display name>]
   user promote --login <login>
         Make an active person an Identity administrator.
+  user demote --login <login>
+        Remove the administrator role. The last administrator is protected.
   user recover --login <login>
         Prints a one-time recovery credential; resets password and second factor.
   user disable --login <login>
   user enable --login <login>
 
-Machine-to-machine (need --as as above)
+Resource access
+  user access --login <login>
+  user grant --login <login> --resource <name>
+  user revoke --login <login> --resource <name>
+  resource access --resource <name> [--mode assigned|all-people]
+
+Applications
+  application list
+  application add --client-id <id> --redirect-uri <url> [--name <name>]
+        [--type web|native] [--post-logout-redirect-uri <url>] [--confidential]
+        Repeat the URL options for several URLs. --confidential creates a
+        client secret and prints it exactly once.
+  application update --client-id <id> [--name <name>] [--type web|native]
+        [--redirect-uri <url>] [--post-logout-redirect-uri <url>]
+        [--no-post-logout-redirect-uris] [--public]
+        URL options replace the whole list. --public removes the secret.
+  application rotate --client-id <id>
+        Prints a new client secret exactly once. A public application becomes
+        confidential.
+  application branding --client-id <id> [--accent-color <#rrggbb>]
+        [--logo <PNG file>] [--reset]
+        Show or change the look of the sign-in pages.
+
+Resources
+  resource list
+  resource add --name <name> --url <url> --scopes <a,b> [--audience <audience>]
+        [--service-account-scopes <a,b>] [--dynamic-client-scopes <a,b>]
+        The audience defaults to the URL. Service accounts may use every scope
+        and self-registered clients none unless you say otherwise.
+  resource update --name <name> [the options of resource add]
+        Scope options replace the whole list; "" empties it.
+
+Machine-to-machine
+  service-account list
   service-account add --name <display name>
+  service-account disable --service-account <id>
+        No new tokens for any of its clients until it is enabled again.
+  service-account enable --service-account <id>
   client add --service-account <id> --name <name> --resource <name> --scopes <a,b>
         Prints the client secret exactly once.
   client list --service-account <id>
   client rotate --client <client id>
   client revoke --client <client id>
 
-  resources
-        List the resources and scopes this deployment is configured with.
+Other
+  audit list [--limit <n>]
+        Newest first, 50 events unless --limit says otherwise.
+  hash-secret [--generate]
+        Print the "sha256:" digest the Management API expects as secretHash.
+        Reads the secret from standard input, or creates one with --generate.
 `;
+
+const RESOURCE_OPTIONS = [
+  "name",
+  "url",
+  "audience",
+  "scopes",
+  "service-account-scopes",
+  "dynamic-client-scopes",
+];
+const APPLICATION_OPTIONS = [
+  "client-id",
+  "name",
+  "type",
+  "redirect-uri",
+  "post-logout-redirect-uri",
+];
+
+/** Every command with the options it accepts besides --as and --help. */
+const COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  "bootstrap-admin": ["login", "name"],
+  "hash-secret": ["generate"],
+  "user list": [],
+  "user show": ["login"],
+  "user add": ["login", "name"],
+  "user update": ["login", "new-login", "name"],
+  "user promote": ["login"],
+  "user demote": ["login"],
+  "user recover": ["login"],
+  "user disable": ["login"],
+  "user enable": ["login"],
+  "user access": ["login"],
+  "user grant": ["login", "resource"],
+  "user revoke": ["login", "resource"],
+  "resource access": ["resource", "mode"],
+  "resource list": [],
+  "resource add": RESOURCE_OPTIONS,
+  "resource update": RESOURCE_OPTIONS,
+  "application list": [],
+  "application add": [...APPLICATION_OPTIONS, "confidential"],
+  "application update": [
+    ...APPLICATION_OPTIONS,
+    "no-post-logout-redirect-uris",
+    "public",
+  ],
+  "application rotate": ["client-id"],
+  "application branding": ["client-id", "accent-color", "logo", "reset"],
+  "service-account list": [],
+  "service-account add": ["name"],
+  "service-account disable": ["service-account"],
+  "service-account enable": ["service-account"],
+  "client add": ["service-account", "name", "resource", "scopes"],
+  "client list": ["service-account"],
+  "client rotate": ["client"],
+  "client revoke": ["client"],
+  "audit list": ["limit"],
+};
+const SWITCHES = new Set([
+  "help",
+  "generate",
+  "confidential",
+  "public",
+  "reset",
+  "no-post-logout-redirect-uris",
+]);
+const REPEATABLE = new Set(["redirect-uri", "post-logout-redirect-uri"]);
 
 class UsageError extends Error {}
 
+/** The options of one command line. */
+class Options {
+  readonly #values = new Map<string, string[]>();
+
+  public add(name: string, value?: string): void {
+    const values = this.#values.get(name) ?? [];
+    if (values.length > 0 && !REPEATABLE.has(name))
+      throw new UsageError(`--${name} can be given only once`);
+    this.#values.set(name, [...values, value ?? ""]);
+  }
+
+  public names(): string[] {
+    return [...this.#values.keys()];
+  }
+
+  public has(name: string): boolean {
+    return this.#values.has(name);
+  }
+
+  public all(name: string): string[] | undefined {
+    return this.#values.get(name);
+  }
+
+  public optional(name: string): string | undefined {
+    const value = this.#values.get(name)?.[0];
+    if (value === "") throw new UsageError(`--${name} must not be empty`);
+    return value;
+  }
+
+  public required(name: string): string {
+    const value = this.optional(name);
+    if (value === undefined) throw new UsageError(`--${name} is required`);
+    return value;
+  }
+
+  /** A comma-separated list; an empty value is an empty list. */
+  public list(name: string): string[] | undefined {
+    return this.#values
+      .get(name)?.[0]
+      ?.split(",")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+}
+
 const parse = (argv: readonly string[]) => {
   const words: string[] = [];
-  const flags = new Map<string, string | true>();
+  const options = new Options();
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index] as string;
     if (!value.startsWith("--")) {
       words.push(value);
       continue;
     }
-    const next = argv[index + 1];
-    if (next === undefined || next.startsWith("--")) flags.set(value.slice(2), true);
-    else {
-      flags.set(value.slice(2), next);
-      index += 1;
+    const name = value.slice(2);
+    if (SWITCHES.has(name)) {
+      options.add(name);
+      continue;
     }
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith("--"))
+      throw new UsageError(`--${name} needs a value`);
+    options.add(name, next);
+    index += 1;
   }
-  return { words, flags };
+  return { command: words.join(" "), options };
 };
+
+/** Drops the fields that were not given. */
+const given = (fields: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined),
+  );
+
+const allPages = async <T>(
+  load: (page: PageRequest) => Promise<Page<T>>,
+): Promise<T[]> => {
+  const items: T[] = [];
+  let after: string | undefined;
+  do {
+    const page = await load({
+      limit: 200,
+      ...(after === undefined ? {} : { after }),
+    });
+    items.push(...page.items);
+    after = page.nextCursor;
+  } while (after !== undefined);
+  return items;
+};
+
+const secretHash = (secret: string): string =>
+  `sha256:${createHash("sha256").update(secret).digest("base64url")}`;
+const newSecret = (): string => randomBytes(32).toString("base64url");
 
 const readSecretLine = async (prompt: string): Promise<string> => {
   if (!process.stdin.isTTY) {
@@ -97,36 +285,29 @@ const print = (value: unknown): void => {
 };
 
 const run = async (argv: readonly string[]): Promise<void> => {
-  const { words, flags } = parse(argv);
-  const flag = (name: string): string => {
-    const value = flags.get(name);
-    if (typeof value !== "string" || value.length === 0)
-      throw new UsageError(`--${name} is required`);
-    return value;
-  };
-  const command = words.join(" ");
-  if (command === "" || flags.has("help")) {
+  const { command, options } = parse(argv);
+  if (command === "" || options.has("help")) {
     process.stdout.write(USAGE);
     return;
   }
+  const accepted = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
+  if (accepted === undefined) throw new UsageError(`Unknown command "${command}"`);
+  for (const name of options.names())
+    if (name !== "as" && !accepted.includes(name))
+      throw new UsageError(`"${command}" has no option --${name}`);
 
   if (command === "hash-secret") {
-    const secret = flags.has("generate")
-      ? randomBytes(32).toString("base64url")
-      : await readSecretLine("Client secret: ");
+    const generate = options.has("generate");
+    const secret = generate ? newSecret() : await readSecretLine("Client secret: ");
     if (secret.length < 32)
       throw new UsageError("A client secret needs at least 32 characters");
-    print({
-      ...(flags.has("generate") ? { secret } : {}),
-      secretHash: `sha256:${createHash("sha256").update(secret).digest("base64url")}`,
-    });
+    print({ ...(generate ? { secret } : {}), secretHash: secretHash(secret) });
     return;
   }
 
-  const config = loadConfig();
-  const directory = await openDirectory(config);
+  const directory = await openDirectory(loadConfig());
   try {
-    await execute(command, directory, flag, flags);
+    print(await execute(command, directory, options));
   } finally {
     await directory.close();
   }
@@ -135,9 +316,19 @@ const run = async (argv: readonly string[]): Promise<void> => {
 const execute = async (
   command: string,
   directory: IdentityDirectoryServices,
-  flag: (name: string) => string,
-  flags: ReadonlyMap<string, string | true>,
-): Promise<void> => {
+  options: Options,
+): Promise<unknown> => {
+  const { lifecycle, registry, serviceAccounts } = directory;
+
+  if (command === "bootstrap-admin") {
+    const principal = await directory.service.bootstrapAdministrator({
+      login: options.required("login"),
+      displayName: options.required("name"),
+      password: await readSecretLine("Password: "),
+    });
+    return { id: principal.subject, login: principal.login };
+  }
+
   const userByLogin = async (login: string) => {
     const user = await directory.database.reads.users.findByNormalizedLogin(
       normalizeLogin(login),
@@ -145,172 +336,268 @@ const execute = async (
     if (user === null) throw new UsageError(`No account with login "${login}"`);
     return user;
   };
-  const actor = async (): Promise<UserId> => {
-    const login = flags.get("as") ?? process.env.IDENTITY_ADMIN_LOGIN;
-    if (typeof login !== "string" || login.length === 0)
-      throw new UsageError(
-        "--as <administrator login> (or IDENTITY_ADMIN_LOGIN) is required",
-      );
-    return (await userByLogin(login)).id;
+  const target = async (): Promise<UserId> =>
+    (await userByLogin(options.required("login"))).id;
+
+  const actorLogin = options.optional("as") ?? process.env.IDENTITY_ADMIN_LOGIN;
+  if (actorLogin === undefined || actorLogin === "")
+    throw new UsageError(
+      "--as <administrator login> (or IDENTITY_ADMIN_LOGIN) is required",
+    );
+  const actorId = (await userByLogin(actorLogin)).id;
+  if (!(await lifecycle.isAdministrator(actorId)))
+    throw new UsageError(`"${actorLogin}" is not an active administrator`);
+
+  const accounts = async (kind: "human" | "service") =>
+    (await allPages((page) => lifecycle.listUsers(actorId, page))).filter(
+      (user) => user.kind === kind,
+    );
+  const serviceAccount = async (): Promise<UserId> => {
+    const user = await lifecycle.getUser(
+      actorId,
+      identityId<"user">(options.required("service-account")),
+    );
+    if (user.kind !== "service")
+      throw new UsageError(`"${user.id}" is not a service account`);
+    return user.id;
   };
-  const serviceAccounts = () => {
-    if (directory.serviceAccounts === undefined)
-      throw new UsageError(
-        "No resource is configured for service accounts. Add one to IDENTITY_CONFIG_FILE.",
-      );
-    return directory.serviceAccounts;
+  const resourceFields = () =>
+    given({
+      resource: options.optional("url"),
+      audience: options.optional("audience"),
+      scopes: options.list("scopes"),
+      serviceAccountScopes: options.list("service-account-scopes"),
+      dynamicClientScopes: options.list("dynamic-client-scopes"),
+    });
+  const applicationFields = () =>
+    given({
+      name: options.optional("name"),
+      applicationType: options.optional("type"),
+      redirectUris: options.all("redirect-uri"),
+      postLogoutRedirectUris: options.all("post-logout-redirect-uri"),
+    });
+  const changes = (fields: Record<string, unknown>) => {
+    if (Object.keys(fields).length === 0)
+      throw new UsageError(`"${command}" needs at least one change`);
+    return fields;
   };
 
   switch (command) {
-    case "resources": {
-      const { items } = await directory.registry.listResources();
-      print(items.filter((item) => item.source !== "builtin").map((item) => ({
-        name: item.name,
-        resource: item.resource,
-        audience: item.audience,
-        scopes: item.scopes,
-        serviceAccountScopes: item.serviceAccountScopes,
-        dynamicClientScopes: item.dynamicClientScopes,
-      })));
-      return;
-    }
-    case "bootstrap-admin": {
-      const login = flag("login");
-      const displayName = flag("name");
-      const password = await readSecretLine("Password: ");
-      const principal = await directory.service.bootstrapAdministrator({
-        login,
-        displayName,
-        password,
-      });
-      print({ id: principal.subject, login: principal.login });
-      return;
-    }
-    case "user list": {
-      const page = await directory.lifecycle.listUsers(await actor(), {
-        limit: 200,
-      });
-      print(page.items);
-      return;
+    case "user list":
+      return accounts("human");
+    case "user show": {
+      const id = await target();
+      return {
+        ...(await lifecycle.getUser(actorId, id)),
+        administrator: await lifecycle.isAdministrator(id),
+      };
     }
     case "user add": {
-      const actorId = await actor();
-      const issued = await directory.lifecycle.createPendingUser({
-        login: flag("login"),
-        displayName: flag("name"),
+      const issued = await lifecycle.createPendingUser({
+        login: options.required("login"),
+        displayName: options.required("name"),
         actorId,
       });
-      print({
+      return {
         id: issued.user.id,
         login: issued.user.login,
         setupCredential: issued.credential,
         expiresAt: issued.expiresAt,
-      });
-      return;
+      };
     }
-    case "user recover": {
-      const issued = await directory.lifecycle.startPasswordRecovery({
-        actorId: await actor(),
-        userId: (await userByLogin(flag("login"))).id,
+    case "user update": {
+      const user = await userByLogin(options.required("login"));
+      const login = options.optional("new-login");
+      const displayName = options.optional("name");
+      changes(given({ login, displayName }));
+      return lifecycle.updateUser({
+        actorId,
+        userId: user.id,
+        expectedVersion: user.version,
+        ...(login === undefined ? {} : { login }),
+        ...(displayName === undefined ? {} : { displayName }),
       });
-      print({
+    }
+    case "user promote":
+      await lifecycle.assignAdministrator({ actorId, userId: await target() });
+      return { administrator: true };
+    case "user demote":
+      await lifecycle.revokeAdministrator({ actorId, userId: await target() });
+      return { administrator: false };
+    case "user recover": {
+      const issued = await lifecycle.startPasswordRecovery({
+        actorId,
+        userId: await target(),
+      });
+      return {
         id: issued.user.id,
         login: issued.user.login,
         recoveryCredential: issued.credential,
         expiresAt: issued.expiresAt,
-      });
-      return;
+      };
     }
     case "user disable":
-    case "user enable": {
-      const input = {
-        actorId: await actor(),
-        userId: (await userByLogin(flag("login"))).id,
-      };
-      print(
-        command === "user disable"
-          ? await directory.lifecycle.disableUser(input)
-          : await directory.lifecycle.reenableUser(input),
-      );
-      return;
-    }
-    case "resource access":
-    case "user access": {
-      const administrator = await actor();
-      if (!await directory.lifecycle.isAdministrator(administrator)) throw new UsageError("Administrator access required");
-      if (command === "user access") print(await directory.registry.personAccess((await userByLogin(flag("login"))).id));
-      else {
-        const name = flag("resource");
-        if (flags.has("mode")) await directory.registry.setAccessMode(administrator, name, flag("mode"));
-        print(await directory.registry.resourceAccess(name));
-      }
-      return;
-    }
+      return lifecycle.disableUser({ actorId, userId: await target() });
+    case "user enable":
+      return lifecycle.reenableUser({ actorId, userId: await target() });
+    case "user access":
+      return registry.personAccess(await target());
     case "user grant":
     case "user revoke":
-      print(await directory.registry.setAssignment(await actor(), flag("resource"), (await userByLogin(flag("login"))).id, command === "user grant"));
-      return;
-    case "user promote": {
-      await directory.lifecycle.assignAdministrator({
-        actorId: await actor(),
-        userId: (await userByLogin(flag("login"))).id,
+      return registry.setAssignment(
+        actorId,
+        options.required("resource"),
+        await target(),
+        command === "user grant",
+      );
+
+    case "resource access": {
+      const name = options.required("resource");
+      const mode = options.optional("mode");
+      if (mode !== undefined) await registry.setAccessMode(actorId, name, mode);
+      return registry.resourceAccess(name);
+    }
+    case "resource list":
+      return (await registry.listResources()).items;
+    case "resource add":
+      return registry.saveResource(actorId, {
+        name: options.required("name"),
+        ...resourceFields(),
       });
-      print({ administrator: true });
-      return;
-    }
-    case "service-account add": {
-      print(
-        await serviceAccounts().createServiceAccount({
-          actorId: await actor(),
-          displayName: flag("name"),
-        }),
+    case "resource update":
+      return registry.saveResource(
+        actorId,
+        changes(resourceFields()),
+        options.required("name"),
       );
-      return;
+
+    case "application list":
+      return (await registry.listApplications()).items;
+    case "application add": {
+      const clientSecret = options.has("confidential") ? newSecret() : undefined;
+      const application = await registry.saveApplication(actorId, {
+        clientId: options.required("client-id"),
+        ...applicationFields(),
+        ...(clientSecret === undefined
+          ? {}
+          : { secretHash: secretHash(clientSecret) }),
+      });
+      return clientSecret === undefined
+        ? application
+        : { ...application, clientSecret };
     }
-    case "client add": {
-      const scopes = flag("scopes")
-        .split(",")
-        .map((scope) => scope.trim())
-        .filter((scope) => scope.length > 0);
-      print(
-        await serviceAccounts().createClient({
-          actorId: await actor(),
-          serviceAccountId: identityId<"user">(flag("service-account")),
-          clientName: flag("name"),
-          resource: flag("resource"),
-          scopes,
+    case "application update": {
+      if (
+        options.has("no-post-logout-redirect-uris") &&
+        options.has("post-logout-redirect-uri")
+      )
+        throw new UsageError(
+          "Use either --post-logout-redirect-uri or --no-post-logout-redirect-uris",
+        );
+      return registry.saveApplication(
+        actorId,
+        changes({
+          ...applicationFields(),
+          ...(options.has("no-post-logout-redirect-uris")
+            ? { postLogoutRedirectUris: [] }
+            : {}),
+          ...(options.has("public") ? { secretHash: null } : {}),
         }),
+        options.required("client-id"),
       );
-      return;
     }
+    case "application rotate": {
+      const clientSecret = newSecret();
+      const application = await registry.saveApplication(
+        actorId,
+        { secretHash: secretHash(clientSecret) },
+        options.required("client-id"),
+      );
+      return { ...application, clientSecret };
+    }
+    case "application branding": {
+      const clientId = options.required("client-id");
+      const accentColor = options.optional("accent-color");
+      const logo = options.optional("logo");
+      const changed = accentColor !== undefined || logo !== undefined;
+      if (options.has("reset")) {
+        if (changed)
+          throw new UsageError("--reset cannot be combined with other changes");
+        await registry.setApplicationBranding(actorId, clientId);
+      } else if (changed) {
+        await registry.setApplicationBranding(actorId, clientId, {
+          ...(await registry.applicationBranding(clientId)),
+          ...(accentColor === undefined ? {} : { accentColor }),
+          ...(logo === undefined ? {} : { logoPngBase64: readLogo(logo) }),
+        });
+      }
+      return registry.applicationBranding(clientId);
+    }
+
+    case "service-account list":
+      return accounts("service");
+    case "service-account add":
+      return serviceAccounts.createServiceAccount({
+        actorId,
+        displayName: options.required("name"),
+      });
+    case "service-account disable":
+      return lifecycle.disableUser({ actorId, userId: await serviceAccount() });
+    case "service-account enable":
+      return lifecycle.reenableUser({ actorId, userId: await serviceAccount() });
+    case "client add":
+      return serviceAccounts.createClient({
+        actorId,
+        serviceAccountId: await serviceAccount(),
+        clientName: options.required("name"),
+        resource: options.required("resource"),
+        scopes: options.list("scopes") ?? [],
+      });
     case "client list": {
-      const page = await serviceAccounts().listClients({
-        actorId: await actor(),
-        serviceAccountId: identityId<"user">(flag("service-account")),
-        page: { limit: 200 },
-      });
-      print(page.items);
-      return;
-    }
-    case "client rotate": {
-      print(
-        await serviceAccounts().rotateClientSecret({
-          actorId: await actor(),
-          clientId: flag("client"),
-        }),
+      const serviceAccountId = await serviceAccount();
+      return allPages((page) =>
+        serviceAccounts.listClients({ actorId, serviceAccountId, page }),
       );
-      return;
     }
-    case "client revoke": {
-      await serviceAccounts().revokeClient({
-        actorId: await actor(),
-        clientId: flag("client"),
+    case "client rotate":
+      return serviceAccounts.rotateClientSecret({
+        actorId,
+        clientId: options.required("client"),
       });
-      print({ revoked: true });
-      return;
+    case "client revoke":
+      await serviceAccounts.revokeClient({
+        actorId,
+        clientId: options.required("client"),
+      });
+      return { revoked: true };
+
+    case "audit list": {
+      const limit = Number(options.optional("limit") ?? 50);
+      if (!Number.isSafeInteger(limit) || limit < 1)
+        throw new UsageError("--limit must be a positive integer");
+      const events: IdentityAuditEvent[] = [];
+      let after: string | undefined;
+      do {
+        const page = await lifecycle.listAuditEvents(actorId, {
+          limit: Math.min(200, limit - events.length),
+          order: "desc",
+          ...(after === undefined ? {} : { after }),
+        });
+        events.push(...page.items);
+        after = page.nextCursor;
+      } while (after !== undefined && events.length < limit);
+      return events;
     }
     default:
       throw new UsageError(`Unknown command "${command}"`);
+  }
+};
+
+const readLogo = (path: string): string => {
+  try {
+    return readFileSync(path).toString("base64");
+  } catch {
+    throw new UsageError(`The logo file "${path}" could not be read`);
   }
 };
 

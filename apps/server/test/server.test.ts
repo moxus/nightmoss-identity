@@ -202,7 +202,7 @@ test("a confidential web application signs people in with OpenID Connect", async
   );
 });
 
-test("a public client gets a user token for a configured resource", async (t) => {
+test("a public client gets a user token for a registered resource", async (t) => {
   const harness = await start(t);
   await bootstrap(harness);
   await assignTestResource(harness, "orders");
@@ -345,6 +345,7 @@ test("human resource grants gate authorization, code exchange and refresh", asyn
 
 test("only built-in administration clients can authorize the management resource", async (t) => {
   const harness = await start(t);
+  await bootstrap(harness);
   const request = new URLSearchParams({
     response_type: "code", client_id: "orders-spa", redirect_uri: "https://orders.example.test/callback",
     code_challenge_method: "S256", code_challenge: "a".repeat(43),

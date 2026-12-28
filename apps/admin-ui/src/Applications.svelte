@@ -5,6 +5,7 @@
   import RecordList from "./RecordList.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
+  import Branding from "./Branding.svelte";
   import { segment, sourceLabel, type AdminRequest, type Application, type Page } from "./api";
 
   const idPattern = String.raw`[A-Za-z0-9][A-Za-z0-9._\-]{2,99}`;
@@ -14,6 +15,7 @@
   let applications: Application[] = $state([]);
   let selected: Application | undefined = $state();
   let editor = $state(false);
+  let branding: "edit" | "reset" | undefined = $state();
   let loading = $state(true);
   let error: unknown = $state();
   let saving = $state(false);
@@ -58,8 +60,16 @@
   }
 
   function back() {
-    if (editor && selected) route.up("id", selected.clientId);
+    if ((editor || branding) && selected) route.up("id", selected.clientId);
     else route.up();
+  }
+
+  function closeBranding(message: string) {
+    if (!selected) return;
+    branding = undefined;
+    route.replace("id", selected.clientId);
+    notice = message;
+    void focusHeading();
   }
 
   async function save(event: SubmitEvent) {
@@ -111,10 +121,13 @@
     notice = "";
     saveError = undefined;
     editor = false;
+    branding = undefined;
     issuedSecret = "";
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected && path.length === 3 && path[2] === "edit" && selected.source === "managed") return edit();
-    if (selected && path.length !== 2) route.replace("id", selected.clientId);
+    if (selected && path.length === 3 && path[2] === "branding") branding = "edit";
+    else if (selected && path.length === 3 && path[2] === "reset-branding") branding = "reset";
+    else if (selected && path.length !== 2) route.replace("id", selected.clientId);
     if (!selected && path.length) route.replace();
     void focusHeading();
   }
@@ -134,11 +147,11 @@
 
 {#if editor || selected}
   <PageHeader
-    title={editor ? (selected ? "Edit application" : "Add application") : selected?.name ?? ""}
-    back={{ label: editor && selected ? selected.name : "Applications", go: back, disabled: saving }}
+    title={editor ? (selected ? "Edit application" : "Add application") : branding === "edit" ? "Edit branding" : branding ? "Reset branding" : selected?.name ?? ""}
+    back={{ label: (editor || branding) && selected ? selected.name : "Applications", go: back, disabled: saving }}
     {notice}
     error={saveError}
-    actions={!editor && selected?.source === "managed" ? detailActions : undefined}
+    actions={!editor && !branding && selected?.source === "managed" ? detailActions : undefined}
   />
   {#if editor}
     <form class="editor" onsubmit={save}>
@@ -178,6 +191,7 @@
       </div>
     </form>
   {:else if selected}
+    {#if !branding}
     <dl class="details">
       <dt>Client ID</dt><dd><code>{selected.clientId}</code></dd>
       <dt>Application type</dt><dd>{selected.applicationType === "web" ? "Web" : "Native"}</dd>
@@ -186,6 +200,10 @@
       <dt>Redirect URLs</dt><dd>{#each selected.redirectUris as uri (uri)}<div><code>{uri}</code></div>{/each}</dd>
       <dt>Post-logout redirect URLs</dt><dd>{#each selected.postLogoutRedirectUris as uri (uri)}<div><code>{uri}</code></div>{:else}None{/each}</dd>
     </dl>
+    {/if}
+    {#key `${selected.clientId}/${branding}`}
+      <Branding {api} clientId={selected.clientId} mode={branding} open={(mode) => selected && route.go("id", selected.clientId, mode === "edit" ? "branding" : "reset-branding")} cancel={back} close={closeBranding} />
+    {/key}
   {/if}
 {:else}
   <PageHeader title="Applications" actions={listActions} />

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { focusHeading, sectionNavigation } from "./navigation";
   import { onMount } from "svelte";
-  import { allPages, formatDate, segment, type AdminRequest, type IssuedCredential, type User } from "./api";
+  import { allPages, errorMessage, formatDate, segment, type AdminRequest, type IssuedCredential, type User } from "./api";
   import ResourceAccess from "./ResourceAccess.svelte";
   import PageHeader from "./PageHeader.svelte";
   import RecordList from "./RecordList.svelte";
@@ -17,7 +17,10 @@
   let error: unknown = $state();
   let selected: User | undefined = $state();
   let editor: "add" | "edit" | undefined = $state();
-  let transition: "disable" | "reenable" | "recovery" | undefined = $state();
+  let transition: "disable" | "reenable" | "recovery" | "promote" | "demote" | undefined = $state();
+  /** Undefined until the role of the selected person is known. */
+  let administrator: boolean | undefined = $state();
+  let roleError: unknown = $state();
   let removing: string | undefined = $state();
   let displayName = $state("");
   let login = $state("");
@@ -26,8 +29,8 @@
   let saving = $state(false);
   let saveError: unknown = $state();
   let notice = $state("");
-  const verbs = { disable: "Disable account", reenable: "Enable account", recovery: "Issue recovery credential" };
-  const outcomes = { disable: "Account disabled.", reenable: "Account enabled.", recovery: "Recovery credential issued." };
+  const verbs = { disable: "Disable account", reenable: "Enable account", recovery: "Issue recovery credential", promote: "Make administrator", demote: "Remove administrator" };
+  const outcomes = { disable: "Account disabled.", reenable: "Account enabled.", recovery: "Recovery credential issued.", promote: "Administrator role granted.", demote: "Administrator role removed." };
 
   async function load() {
     loading = true;
@@ -39,6 +42,18 @@
     } finally {
       loading = false;
       restore();
+    }
+  }
+
+  async function loadRole(user: User) {
+    administrator = undefined;
+    roleError = undefined;
+    if (user.status !== "active") return;
+    try {
+      const role = await api<{ administrator: boolean }>(`users/${segment(user.id)}/administrator`);
+      if (selected?.id === user.id) administrator = role.administrator;
+    } catch (reason) {
+      if (selected?.id === user.id) roleError = reason;
     }
   }
 
@@ -114,10 +129,15 @@
         if (location.href !== origin) return;
         upsert(issued.user);
         issue = issued;
+      } else if (operation === "promote" || operation === "demote") {
+        await api<void>(`users/${segment(selected.id)}/administrator`, { method: operation === "promote" ? "PUT" : "DELETE" });
+        if (location.href !== origin) return;
+        administrator = operation === "promote";
       } else {
         const saved = await api<User>(path, { method: "POST" });
         if (location.href !== origin) return;
         upsert(saved);
+        void loadRole(saved);
       }
       transition = undefined;
       route.replace("id", selected.id);
@@ -142,11 +162,12 @@
     issue = undefined;
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected) {
+      void loadRole(selected);
       if (path.length === 3 && path[2] === "edit") return edit(selected);
       if (path.length === 3 && selected.id !== currentUserId) {
         if (path[2] === "disable" && selected.status !== "disabled") transition = "disable";
         if (path[2] === "reenable" && selected.status === "disabled") transition = "reenable";
-        if (path[2] === "recovery" && selected.status === "active") transition = "recovery";
+        if ((path[2] === "recovery" || path[2] === "promote" || path[2] === "demote") && selected.status === "active") transition = path[2];
       }
       if (path.length === 4 && path[2] === "remove-access") removing = path[3];
       if (path.length !== 2 && !transition && !removing) route.replace("id", selected.id);
@@ -167,6 +188,10 @@
   {#if selected && selected.id !== currentUserId}
     {#if selected.status === "active"}
       <button onclick={() => selected && route.go("id", selected.id, "recovery")}>Issue recovery credential…</button>
+      {#if administrator !== undefined}
+        {@const change = administrator ? "demote" : "promote"}
+        <button onclick={() => selected && route.go("id", selected.id, change)}>{verbs[change]}…</button>
+      {/if}
     {/if}
     {#if selected.status === "disabled"}
       <button onclick={() => selected && route.go("id", selected.id, "reenable")}>Enable account…</button>
@@ -202,6 +227,8 @@
     <Confirm label={verbs[transition]} {saving} confirm={applyTransition} cancel={back}>
       {#if transition === "disable"}<strong>{selected.displayName}</strong> will lose the ability to sign in.
       {:else if transition === "recovery"}This issues a new one-time password recovery credential for <strong>{selected.displayName}</strong>.
+      {:else if transition === "promote"}<strong>{selected.displayName}</strong> will be able to manage all people, applications, resources and service accounts.
+      {:else if transition === "demote"}<strong>{selected.displayName}</strong> will no longer be able to use this console or the Management API.
       {:else}<strong>{selected.displayName}</strong> will be able to sign in again.{/if}
     </Confirm>
   {:else if selected}
@@ -210,6 +237,9 @@
         <dt>Login</dt><dd>{selected.login}</dd>
         <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
         <dt>Status</dt><dd><StatusBadge status={selected.status} /></dd>
+        {#if selected.status === "active"}
+          <dt>Administrator</dt><dd>{roleError ? errorMessage(roleError) : administrator === undefined ? "Loading…" : administrator ? "Yes" : "No"}</dd>
+        {/if}
       </dl>
     {/if}
     {#key `${selected.id}/${removing}`}

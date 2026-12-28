@@ -26,12 +26,14 @@
   let resourceError: unknown = $state();
   let editor: "account" | "client" | undefined = $state();
   let action: { type: "rotate" | "revoke"; client: Client } | undefined = $state();
+  let transition: "disable" | "reenable" | undefined = $state();
   let name = $state("");
   let saving = $state(false);
   let saveError: unknown = $state();
   let notice = $state("");
   let issue: IssuedClient | undefined = $state();
   let filter = $state("");
+  const verbs = { disable: "Disable account", reenable: "Enable account" };
 
   async function load() {
     loading = true;
@@ -94,7 +96,7 @@
   }
 
   function back() {
-    if ((editor || action) && selected) route.up("id", selected.id);
+    if ((editor || action || transition) && selected) route.up("id", selected.id);
     else route.up();
   }
 
@@ -166,6 +168,28 @@
     }
   }
 
+  async function applyTransition() {
+    if (!selected || !transition) return;
+    const origin = location.href;
+    const operation = transition;
+    saving = true;
+    saveError = undefined;
+    try {
+      const account = await api<User>(`users/${segment(selected.id)}/${operation}`, { method: "POST" });
+      if (location.href !== origin) return;
+      accounts = accounts.map((item) => item.id === account.id ? account : item);
+      selected = account;
+      transition = undefined;
+      route.replace("id", account.id);
+      notice = operation === "disable" ? "Account disabled." : "Account enabled.";
+      void focusHeading();
+    } catch (reason) {
+      if (location.href === origin) saveError = reason;
+    } finally {
+      saving = false;
+    }
+  }
+
   function restore() {
     const path = route.parts();
     if (!path || loading || error) return;
@@ -174,16 +198,19 @@
     saveError = undefined;
     editor = undefined;
     action = undefined;
+    transition = undefined;
     issue = undefined;
     if (path.length === 1 && path[0] === "new") return edit("account");
     if (selected) {
       const account = selected;
+      if (path.length === 3 && path[2] === "disable" && account.status !== "disabled") transition = "disable";
+      if (path.length === 3 && path[2] === "reenable" && account.status === "disabled") transition = "reenable";
       clients = [];
       void loadClients(account).then(() => {
         if (location.hash !== route.href(...path) || clientError) return;
         const client = clients.find(item => item.clientId === path[3]);
-        if (path.length === 4 && client && (path[2] === "rotate" || path[2] === "revoke")) confirm(path[2], client);
-        else if (path.length !== 2 && !editor) route.replace("id", account.id);
+        if (path.length === 4 && client && (path[2] === "revoke" || (path[2] === "rotate" && account.status === "active"))) confirm(path[2], client);
+        else if (path.length !== 2 && !editor && !transition) route.replace("id", account.id);
       });
       if (path.length === 3 && path[2] === "new-client" && account.status === "active") return edit("client");
     } else if (path.length) route.replace();
@@ -199,13 +226,21 @@
   <button class="primary" onclick={() => route.go("new")} disabled={loading || !!error}>Add service account</button>
 {/snippet}
 
+{#snippet detailActions()}
+  {#if selected}
+    {@const change = selected.status === "disabled" ? "reenable" : "disable"}
+    <button onclick={() => selected && route.go("id", selected.id, change)}>{verbs[change]}…</button>
+  {/if}
+{/snippet}
+
 {#if editor || selected}
-  {@const nested = editor || action}
+  {@const nested = editor || action || transition}
   <PageHeader
-    title={editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate secret" : "Revoke client") : selected?.displayName ?? ""}
+    title={editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate secret" : "Revoke client") : transition ? verbs[transition] : selected?.displayName ?? ""}
     back={{ label: nested && selected ? selected.displayName : "Service accounts", go: back, disabled: saving }}
     {notice}
     error={saveError}
+    actions={nested ? undefined : detailActions}
   />
   {#if editor === "account"}
     <form class="editor narrow" onsubmit={save}>
@@ -249,6 +284,11 @@
       {#if action.type === "rotate"}The current secret of <strong>{action.client.clientName}</strong> will stop working.
       {:else}<strong>{action.client.clientName}</strong> will no longer be able to obtain new tokens.{/if}
     </Confirm>
+  {:else if selected && transition}
+    <Confirm label={verbs[transition]} {saving} confirm={applyTransition} cancel={back}>
+      {#if transition === "disable"}The clients of <strong>{selected.displayName}</strong> will not get new tokens until the account is enabled again.
+      {:else}The clients of <strong>{selected.displayName}</strong> will be able to get tokens again.{/if}
+    </Confirm>
   {:else if selected}
     <dl class="details">
       <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
@@ -270,7 +310,7 @@
               <small>Scopes <code>{client.scopes.join(", ")}</code></small>
             </div>
             <div class="actions">
-              <button onclick={() => selected && route.go("id", selected.id, "rotate", client.clientId)}>Rotate secret…</button>
+              <button disabled={selected?.status !== "active"} onclick={() => selected && route.go("id", selected.id, "rotate", client.clientId)}>Rotate secret…</button>
               <button onclick={() => selected && route.go("id", selected.id, "revoke", client.clientId)}>Revoke…</button>
             </div>
           </li>

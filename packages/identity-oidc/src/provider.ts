@@ -1050,9 +1050,13 @@ export const createIdentityOidcRuntime = (
         (rawContext as OidcContext).oidc?.client,
       );
       // Lets resource servers reject tokens issued before a credential reset.
-      const authenticationVersion = (
-        await accounts.findAccountById(serviceAccountId ?? token.accountId ?? "")
-      )?.authenticationVersion;
+      const account = await accounts.findAccountById(
+        serviceAccountId ?? token.accountId ?? "",
+      );
+      // Also covers requests without a resource, which skip the resource check.
+      if (serviceAccountId !== undefined && account?.status !== "active")
+        throw new errors.InvalidGrant("Service account is not active");
+      const authenticationVersion = account?.authenticationVersion;
       return {
         token_use: "access",
         ...(token.clientId === undefined ? {} : { client_id: token.clientId }),

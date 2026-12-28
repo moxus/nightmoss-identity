@@ -85,7 +85,7 @@ export interface IdentityResourceServer {
    * Scopes a self-registered client (Dynamic Client Registration or a Client
    * ID Metadata Document) may be granted on this resource. Such clients are
    * created by anyone on the internet, so the default is none: only clients
-   * the operator configured or the Identity administration created can reach
+   * registered by an Identity administrator can reach
    * the resource unless it opts in here.
    */
   readonly dynamicClientScopes?: readonly string[];

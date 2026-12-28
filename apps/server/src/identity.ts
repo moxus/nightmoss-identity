@@ -20,7 +20,6 @@ import { artifactStore } from "./artifact-store.js";
 import {
   ADMIN_WEB_CLIENT_ID,
   adminCallbackUri,
-  type ClientConfig,
   MANAGEMENT_AUDIENCE,
   MANAGEMENT_SCOPES,
   MANAGEMENT_CLIENT_IDS,
@@ -30,6 +29,7 @@ import {
 import { accountDirectory, secondFactor } from "./directory.js";
 import { loadIdentityMaterial } from "./material.js";
 import { adminCli, IdentityRegistry, issuerClientMetadata } from "./registry.js";
+import type { ClientConfig } from "./registry-records.js";
 
 const EXPIRED_ARTIFACT_SWEEP_MS = 60 * 60 * 1_000;
 
@@ -46,7 +46,7 @@ export interface IdentityDirectoryServices {
   readonly registry: IdentityRegistry;
   readonly service: IdentityService;
   readonly lifecycle: IdentityUserLifecycleService;
-  readonly serviceAccounts?: ServiceAccountService;
+  readonly serviceAccounts: ServiceAccountService;
   close(): Promise<void>;
 }
 
@@ -89,7 +89,7 @@ export const openDirectory = async (
   try {
     await database.initialize();
     const registry = new IdentityRegistry(database, config, adminWebClient(config.issuer));
-    await registry.validateConfiguration();
+    await registry.migrateResourceAccess();
     const serviceAccounts = createServiceAccountService(database, {
       resources: {},
       async findResource(name, repositories) {
@@ -120,7 +120,7 @@ export const initializeIdentity = async (
   const directory = await openDirectory(config);
   try {
     const material = await loadIdentityMaterial(config);
-    await directory.serviceAccounts?.hashStoredClientSecrets();
+    await directory.serviceAccounts.hashStoredClientSecrets();
     const artifacts = artifactStore(directory.database);
     const metadataHosts = new Set(config.clientMetadataHosts);
     const oidc = createIdentityOidcRuntime(
@@ -140,7 +140,7 @@ export const initializeIdentity = async (
         },
         staticClients: [
           { ...issuerClientMetadata(adminWebClient(config.issuer)), grant_types: ["authorization_code"] },
-          ...[adminCli, ...config.clients].map(issuerClientMetadata),
+          issuerClientMetadata(adminCli),
         ],
         async findManagedClient(id) {
           const client = await directory.registry.applicationById(id);
@@ -163,14 +163,6 @@ export const initializeIdentity = async (
             scopes: MANAGEMENT_SCOPES,
             allowedClientIds: MANAGEMENT_CLIENT_IDS,
           },
-          ...config.resources.map((resource) => ({
-            name: resource.name,
-            resource: resource.resource,
-            audience: resource.audience,
-            scopes: resource.scopes,
-            dynamicClientScopes: resource.dynamicClientScopes,
-            serviceAccountScopes: resource.serviceAccountScopes,
-          })),
         ],
         allowDynamicRegistration: config.allowDynamicRegistration,
         allowClientMetadataDocuments: config.allowClientMetadataDocuments,

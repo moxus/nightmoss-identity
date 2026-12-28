@@ -461,7 +461,10 @@ export class IdentityUserLifecycleService {
       await repositories.users.compareAndSet(updated, user.version);
       await repositories.setupCredentials.revokeAllForUser(user.id, now);
       await repositories.browserSessions.revokeAllForUser(user.id, now);
-      await repositories.oauthArtifacts.revokeForAccount(user.id);
+      // A service account's artifacts are its clients. Token issuance checks
+      // the account status, so they can stay for when it is enabled again.
+      if (user.kind === "human")
+        await repositories.oauthArtifacts.revokeForAccount(user.id);
       await repositories.audit.append(
         this.#audit("identity.user.disabled", user.id, now, input.actorId, {}),
       );

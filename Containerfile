@@ -9,12 +9,11 @@ FROM docker.io/library/node:24-bookworm-slim
 ENV NODE_ENV=production \
     NODE_OPTIONS=--disable-warning=ExperimentalWarning \
     IDENTITY_DATA_DIR=/data \
-    IDENTITY_CONFIG_FILE=/config/identity.json \
     IDENTITY_HTTP_HOST=0.0.0.0 \
     IDENTITY_HTTP_PORT=8080
 WORKDIR /app
 COPY --from=build /out /app
-RUN mkdir -p /data /config && echo '{}' > /config/identity.json \
+RUN mkdir -p /data \
  && chown -R node:node /data \
  && printf '#!/bin/sh\nexec node /app/dist/admin.js "$@"\n' > /usr/local/bin/idctl \
  && chmod +x /usr/local/bin/idctl

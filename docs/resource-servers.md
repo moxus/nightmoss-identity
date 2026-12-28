@@ -1,8 +1,37 @@
 # Protecting an API
 
-Access tokens for a configured resource are RS256-signed JWTs
+Access tokens for a registered resource are RS256-signed JWTs
 (`typ: at+jwt`). An API validates them locally; it never calls the provider per
 request.
+
+## Registering the API
+
+Register it as a resource in the console (Resources), with `idctl` or with
+`POST <issuer>/v1/resources`. It takes effect at once.
+
+```sh
+idctl resource add --as you@example.com \
+  --name orders --url https://orders.example.com/api --audience orders-api \
+  --scopes orders:read,orders:write,orders:admin \
+  --service-account-scopes orders:read,orders:write
+```
+
+| API field | `idctl` option | Meaning |
+| --- | --- | --- |
+| `name` | `--name` | Short name: lower-case letters, digits and dashes. Cannot be changed later. |
+| `resource` | `--url` | The exact value clients send as the `resource` parameter. An absolute URL. |
+| `audience` | `--audience` | The `aud` claim of the issued tokens. Defaults to `resource`. |
+| `scopes` | `--scopes` | Every scope the API understands. `openid`, `profile`, `email` and `offline_access` are reserved. |
+| `serviceAccountScopes` | `--service-account-scopes` | Scopes that may be given to machine clients. Defaults to all scopes; an empty list forbids machine access. |
+| `dynamicClientScopes` | `--dynamic-client-scopes` | Scopes self-registered clients may receive. Defaults to none. |
+
+Change it with `idctl resource update` or `PATCH /v1/resources/{name}`. A list
+you pass replaces the whole list.
+
+A token is always issued for exactly one resource and carries that resource's
+audience, so a token for one API is useless at another. The provider's own
+Management API is a built-in resource (`<issuer>/v1`, audience
+`identity-management`).
 
 ## What to check
 
@@ -81,15 +110,14 @@ list before changing an open resource to assigned-only. Service accounts keep
 their existing client and scope bindings. The built-in management API checks the
 person's Identity administrator role separately.
 
-New resources default to assigned-only. At upgrade the configured resources present
-at first startup and the existing managed resources of a running installation retain
-all-person access. Keep the existing configuration for that first startup. Use stable
-resource names when editing an endpoint. Assignments are stored under the resource name
-and the person's immutable account ID.
+New resources default to assigned-only: **nobody can use a new resource until you
+assign people or open it to everyone.** Resources that existed before per-person access
+was introduced keep all-person access after the upgrade. Assignments are stored under the
+resource name and the person's immutable account ID.
 
-The management API exposes `GET /v1/users/:id/resource-access`,
-`GET|PUT /v1/resources/:name/access` (PUT body `{"mode":"assigned"}` or
-`{"mode":"all-people"}`), and `PUT|DELETE /v1/resources/:name/access/:id`.
+The management API exposes `GET /v1/users/{id}/resource-access`,
+`GET|PUT /v1/resources/{name}/access` (PUT body `{"mode":"assigned"}` or
+`{"mode":"all-people"}`), and `PUT|DELETE /v1/resources/{name}/access/{id}`.
 An active Identity administrator can perform the equivalent CLI operations:
 
 ```sh

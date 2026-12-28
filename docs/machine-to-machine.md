@@ -8,16 +8,20 @@ grant and receives a short-lived access token for one API.
 - A **service account** is a non-human identity. It cannot sign in
   interactively and its ID starts with `svc_`.
 - A service account has one or more **clients**. Each client is bound to one
-  configured resource and an explicit list of scopes, and has its own secret.
+  [resource](resource-servers.md) and an explicit list of scopes, and has its own secret.
   Use one client per deployment or consumer so they can be revoked separately.
 - Only scopes listed in the resource's `serviceAccountScopes` can be assigned.
 
 ## Setup
 
-The resource must exist in the configuration file. Then, with `idctl` (or the
-Management API, see [Administration](administration.md)):
+With `idctl`; the console and the
+[Management API](administration.md#management-api) do the same:
 
 ```sh
+# Only if the API is not registered yet
+idctl resource add --name orders --url https://orders.example.com/api \
+  --scopes orders:read,orders:write --as you@example.com
+
 idctl service-account add --name "Nightly importer" --as you@example.com
 # → { "id": "svc_…" }
 
@@ -49,12 +53,17 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" https://id.example.com/token \
 
 The client authenticates with HTTP Basic (`client_secret_basic`).
 
-## Rotation and revocation
+## Rotation, revocation and disabling
 
 ```sh
 idctl client rotate --client svc_client_… --as you@example.com   # new secret, old one stops working
-idctl client revoke --client svc_client_… --as you@example.com   # no new tokens
+idctl client revoke --client svc_client_… --as you@example.com   # permanent
+idctl service-account disable --service-account svc_… --as you@example.com   # pause all its clients
+idctl service-account enable  --service-account svc_… --as you@example.com
 ```
+
+A disabled service account gets no new tokens. Its clients and their secrets
+are kept and work again once the account is enabled.
 
 Tokens that were already issued stay valid until they expire (10 minutes by
 default); see [Security model](security.md).

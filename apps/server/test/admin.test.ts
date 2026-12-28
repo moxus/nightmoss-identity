@@ -1,44 +1,53 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   ADMIN,
   clientCredentials,
   environmentFor,
+  signIn,
   start,
   temporaryDirectory,
 } from "./support.js";
 
 const CLI = fileURLToPath(new URL("../src/admin.js", import.meta.url));
 
-test("idctl sets up an administrator and a machine client without a browser", async (t) => {
+const setUp = async (t: Parameters<typeof start>[0]) => {
   const directory = await temporaryDirectory(t);
   const issuer = "https://id.example.test";
-  const environment = await environmentFor(directory, issuer);
-  const idctl = (args: readonly string[], input = "") => {
-    const result = spawnSync(process.execPath, ["--no-warnings", CLI, ...args], {
+  const environment = environmentFor(directory, issuer);
+  const idctl = (args: readonly string[], input = "") =>
+    spawnSync(process.execPath, ["--no-warnings", CLI, ...args], {
       env: { PATH: process.env.PATH ?? "", ...environment },
       input,
       encoding: "utf8",
     });
-    return result;
-  };
   const json = <T>(args: readonly string[], input = ""): T => {
     const result = idctl(args, input);
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout) as T;
   };
-
   json(["bootstrap-admin", "--login", ADMIN.login, "--name", ADMIN.displayName], `${ADMIN.password}\n`);
+  /** Runs a command as the administrator. */
+  const admin = <T>(...args: readonly string[]): T => json<T>([...args, "--as", ADMIN.login]);
+  return { directory, issuer, idctl, json, admin };
+};
+
+test("idctl sets up an administrator and a machine client without a browser", async (t) => {
+  const { directory, issuer, idctl, json, admin } = await setUp(t);
   const second = idctl(
     ["bootstrap-admin", "--login", "other@example.test", "--name", "Other"],
     `${ADMIN.password}\n`,
   );
   assert.equal(second.status, 1, second.stdout);
 
-  const resources = json<{ name: string }[]>(["resources"]);
-  assert.deepEqual(resources.map((resource) => resource.name), ["orders"]);
+  admin("resource", "add", "--name", "orders", "--url", "https://orders.example.test/api",
+    "--audience", "orders-api", "--scopes", "orders:read,orders:write");
+  const resources = admin<{ name: string }[]>("resource", "list");
+  assert.deepEqual(resources.map((resource) => resource.name), ["identity-management", "orders"]);
 
   const account = json<{ id: string }>([
     "service-account", "add", "--name", "Importer", "--as", ADMIN.login,
@@ -64,10 +73,107 @@ test("idctl sets up an administrator and a machine client without a browser", as
   });
   assert.equal(issued.statusCode, 200, issued.body);
 
+  const request = { resource: "https://orders.example.test/api", scope: "orders:read" };
+  // Disabling is reversible: the clients stay, but get no tokens meanwhile.
+  admin("service-account", "disable", "--service-account", account.id);
+  assert.equal((await clientCredentials(harness, client, request)).statusCode, 400);
+  assert.notEqual((await clientCredentials(harness, client, {})).statusCode, 200);
+  assert.equal(admin<unknown[]>("client", "list", "--service-account", account.id).length, 1);
+  admin("service-account", "enable", "--service-account", account.id);
+  assert.equal((await clientCredentials(harness, client, request)).statusCode, 200);
+  assert.deepEqual(
+    admin<{ id: string }[]>("service-account", "list").map(({ id }) => id), [account.id],
+  );
+
   json(["client", "revoke", "--client", client.clientId, "--as", ADMIN.login]);
   const afterRevocation = await clientCredentials(harness, client, {
     resource: "https://orders.example.test/api",
     scope: "orders:read",
   });
   assert.notEqual(afterRevocation.statusCode, 200, afterRevocation.body);
+});
+
+test("idctl registers applications the running server accepts", async (t) => {
+  const { directory, issuer, idctl, admin } = await setUp(t);
+  const harness = await start(t, { issuer, directory });
+  const redirectUri = "https://wiki.example.test/callback";
+  const login = (clientSecret?: string) => signIn(harness, {
+    clientId: "wiki", redirectUri, scope: "openid",
+    ...(clientSecret === undefined ? {} : { clientSecret }),
+  });
+  const added = admin<{ clientSecret: string; confidential: boolean }>(
+    "application", "add", "--client-id", "wiki", "--name", "Wiki", "--confidential",
+    "--redirect-uri", redirectUri, "--redirect-uri", "https://wiki.example.test/other",
+    "--post-logout-redirect-uri", "https://wiki.example.test/",
+  );
+  assert.equal(added.confidential, true);
+  assert.ok((await login(added.clientSecret)).id_token);
+  const rotated = admin<{ clientSecret: string }>("application", "rotate", "--client-id", "wiki");
+  await assert.rejects(login(added.clientSecret));
+  assert.ok((await login(rotated.clientSecret)).id_token);
+
+  const updated = admin<Record<string, unknown>>(
+    "application", "update", "--client-id", "wiki", "--name", "Team wiki", "--public",
+    "--redirect-uri", redirectUri, "--no-post-logout-redirect-uris",
+  );
+  assert.deepEqual(
+    [updated.name, updated.confidential, updated.redirectUris, updated.postLogoutRedirectUris],
+    ["Team wiki", false, [redirectUri], []],
+  );
+  assert.ok((await login()).id_token);
+  const listed = idctl(["application", "list", "--as", ADMIN.login]).stdout;
+  assert.match(listed, /Team wiki/u);
+  assert.doesNotMatch(listed, /sha256:|clientSecret/u);
+
+  const logo = join(directory, "logo.png");
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=";
+  await writeFile(logo, Buffer.from(png, "base64"));
+  const branding = (...args: string[]) => admin("application", "branding", "--client-id", "wiki", ...args);
+  assert.deepEqual(branding("--logo", logo), { logoPngBase64: png });
+  assert.deepEqual(branding("--accent-color", "#285A46"), { logoPngBase64: png, accentColor: "#285A46" });
+  assert.equal(idctl(["application", "branding", "--client-id", "wiki", "--accent-color", "red", "--as", ADMIN.login]).status, 1);
+  assert.deepEqual(branding("--reset"), {});
+
+  // Mistyped options are refused instead of being ignored.
+  assert.equal(idctl(["application", "update", "--client-id", "wiki", "--redirect-url", redirectUri, "--as", ADMIN.login]).status, 2);
+  assert.equal(idctl(["application", "update", "--client-id", "wiki", "--as", ADMIN.login]).status, 2);
+  assert.equal(idctl(["constructor"]).status, 2);
+});
+
+test("idctl changes resources, people and the administrator role, and reads the audit log", async (t) => {
+  const { directory, issuer, idctl, admin } = await setUp(t);
+  admin("resource", "add", "--name", "orders", "--url", "https://orders.example.test/api", "--scopes", "a,b");
+  const resource = admin<Record<string, unknown>>(
+    "resource", "update", "--name", "orders", "--service-account-scopes", "", "--dynamic-client-scopes", "a",
+  );
+  assert.deepEqual([resource.scopes, resource.serviceAccountScopes, resource.dynamicClientScopes], [["a", "b"], [], ["a"]]);
+
+  const last = idctl(["user", "demote", "--login", ADMIN.login, "--as", ADMIN.login]);
+  assert.equal(last.status, 1, last.stdout);
+  const { setupCredential } = admin<{ setupCredential: string }>("user", "add", "--login", "grace@example.test", "--name", "Grace");
+  const harness = await start(t, { issuer, directory });
+  await harness.server.identity.lifecycle.redeemCredential({ credential: setupCredential, password: ADMIN.password });
+  admin("user", "update", "--login", "grace@example.test", "--new-login", "hopper@example.test", "--name", "Grace Hopper");
+  const refused = idctl(["user", "list", "--as", "hopper@example.test"]);
+  assert.equal(refused.status, 2, refused.stdout);
+  const show = () => admin<Record<string, unknown>>("user", "show", "--login", "hopper@example.test");
+  admin("user", "promote", "--login", "hopper@example.test");
+  assert.deepEqual([show().displayName, show().administrator], ["Grace Hopper", true]);
+  admin("user", "demote", "--login", "hopper@example.test");
+  assert.equal(show().administrator, false);
+
+  const events = admin<{ type: string }[]>("audit", "list", "--limit", "2");
+  assert.deepEqual(events.map(({ type }) => type), ["identity.administrator.revoked", "identity.administrator.assigned"]);
+});
+
+test("idctl lists more than one page of people", async (t) => {
+  const { directory, issuer, admin } = await setUp(t);
+  const { lifecycle } = (await start(t, { issuer, directory })).server.identity;
+  const [owner] = admin<{ id: string }[]>("user", "list");
+  assert.ok(owner);
+  for (let index = 0; index < 205; index += 1)
+    await lifecycle.createPendingUser({
+      actorId: owner.id as never, login: `person${index}@example.test`, displayName: `Person ${index}`,
+    });
+  assert.equal(admin<unknown[]>("user", "list").length, 206);
 });

@@ -176,7 +176,7 @@ export class ServiceAccountService {
   }): Promise<Page<ManagedConfidentialClient>> {
     return this.#database.transaction(async (repositories) => {
       await requireHumanAdministrator(repositories, input.actorId);
-      await requireActiveServiceAccount(repositories, input.serviceAccountId);
+      await requireServiceAccount(repositories, input.serviceAccountId);
       const page = await repositories.oauthArtifacts.listByAccount(
         input.serviceAccountId,
         "Client",
@@ -391,12 +391,22 @@ async function requireHumanAdministrator(
     );
 }
 
-async function requireActiveServiceAccount(
+async function requireServiceAccount(
   repositories: IdentityRepositories,
   userId: UserId,
 ): Promise<IdentityUser> {
   const user = await repositories.users.findById(userId);
-  if (user?.kind !== "service" || user.status !== "active")
+  if (user?.kind !== "service")
+    throw new IdentityServiceError("not_found", "Service account not found");
+  return user;
+}
+
+async function requireActiveServiceAccount(
+  repositories: IdentityRepositories,
+  userId: UserId,
+): Promise<IdentityUser> {
+  const user = await requireServiceAccount(repositories, userId);
+  if (user.status !== "active")
     throw new IdentityServiceError(
       "not_found",
       "Active service account not found",

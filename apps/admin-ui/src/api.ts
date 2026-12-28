@@ -111,7 +111,7 @@ export interface Resource {
   scopes: string[];
   serviceAccountScopes: string[];
   dynamicClientScopes: string[];
-  source: "configured" | "managed" | "builtin";
+  source: "managed" | "builtin";
   version?: number;
 }
 
@@ -126,8 +126,12 @@ export interface Application {
   version?: number;
 }
 
+export interface Branding {
+  accentColor?: string;
+  logoPngBase64?: string;
+}
+
 export const sourceLabel = {
-  configured: "Deployment configuration",
   managed: "Managed",
   builtin: "Built in",
   "self-registered": "Self-registered",

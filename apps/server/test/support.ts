@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { identityId } from "@nightmoss-identity/identity-core";
 import type { FastifyInstance } from "fastify";
 import { buildServer, type IdentityServer } from "../src/app.js";
 import { loadConfig, type IdentityServerConfig } from "../src/config.js";
@@ -17,7 +18,8 @@ export const WEB_SECRET = "web-client-secret-for-tests-only-0123456789";
 export const sha256 = (value: string): string =>
   createHash("sha256").update(value).digest("base64url");
 
-export const FILE = {
+/** Registered by `bootstrap`, as an administrator would. */
+export const REGISTRY = {
   resources: [
     {
       name: "orders",
@@ -59,21 +61,16 @@ export const temporaryDirectory = async (t: Hooks): Promise<string> => {
   return directory;
 };
 
-export const environmentFor = async (
+export const environmentFor = (
   directory: string,
   issuer: string,
   extra: Record<string, string> = {},
-): Promise<Record<string, string>> => {
-  const configFile = join(directory, "identity.json");
-  await writeFile(configFile, JSON.stringify(FILE));
-  return {
-    IDENTITY_ISSUER: issuer,
-    IDENTITY_DATA_DIR: join(directory, "data"),
-    IDENTITY_CONFIG_FILE: configFile,
-    IDENTITY_BOOTSTRAP_TOKEN_SHA256: sha256(BOOTSTRAP_TOKEN),
-    ...extra,
-  };
-};
+): Record<string, string> => ({
+  IDENTITY_ISSUER: issuer,
+  IDENTITY_DATA_DIR: join(directory, "data"),
+  IDENTITY_BOOTSTRAP_TOKEN_SHA256: sha256(BOOTSTRAP_TOKEN),
+  ...extra,
+});
 
 export const start = async (
   t: Hooks,
@@ -85,7 +82,7 @@ export const start = async (
 ): Promise<Harness> => {
   const issuer = input.issuer ?? "https://id.example.test";
   const directory = input.directory ?? (await temporaryDirectory(t));
-  const environment = await environmentFor(directory, issuer, input.environment);
+  const environment = environmentFor(directory, issuer, input.environment);
   const config = loadConfig(environment);
   const server = await buildServer(config, { logger: false });
   t.after(() => server.close());
@@ -108,6 +105,12 @@ export const bootstrap = async (harness: Harness): Promise<void> => {
     payload: ADMIN,
   });
   assert.equal(response.statusCode, 201, response.body);
+  const { registry, database } = harness.server.identity;
+  const admin = await database.reads.users.findByNormalizedLogin(ADMIN.login);
+  assert.ok(admin);
+  const actor = identityId<"user">(admin.id);
+  for (const resource of REGISTRY.resources) await registry.saveResource(actor, resource);
+  for (const client of REGISTRY.clients) await registry.saveApplication(actor, client);
 };
 
 const VERIFIER = "v".repeat(64);

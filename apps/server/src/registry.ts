@@ -14,20 +14,21 @@ import { IdentityServiceError } from "@nightmoss-identity/identity-services";
 import {
   ADMIN_CLI_CLIENT_ID,
   ADMIN_WEB_CLIENT_ID,
-  ConfigurationError,
   MANAGEMENT_AUDIENCE,
   MANAGEMENT_SCOPES,
   managementResource,
-  parseClients,
-  parseResources,
-  type ClientConfig,
   type IdentityServerConfig,
-  type ResourceConfig,
 } from "./config.js";
+import {
+  invalid,
+  parseApplication,
+  parseResource,
+  type ClientConfig,
+  type ResourceConfig,
+} from "./registry-records.js";
 
 const RESOURCE = "ManagedResource";
 type AccessMode = "all-people" | "assigned";
-const CONFIGURED_NAME = "ConfiguredResourceName";
 const POLICY = "HumanResourcePolicy";
 const MEMBERS = (name: string) => "HumanResourceMembers:" + name;
 interface BrandingPayload {
@@ -63,8 +64,6 @@ const conflict = () =>
   );
 const readOnly = () =>
   new IdentityServiceError("conflict", "Registry record is read-only");
-const invalid = (message: string) =>
-  new IdentityServiceError("invalid_input", message);
 const missing = () =>
   new IdentityServiceError("not_found", "Registry record was not found");
 
@@ -81,15 +80,6 @@ const input = (
   )
     throw invalid("Registry record has missing or unknown fields");
   return values;
-};
-
-const parse = <T>(parser: (value: unknown) => T[], value: unknown): T => {
-  try {
-    return parser([value])[0]!;
-  } catch (error) {
-    if (error instanceof ConfigurationError) throw invalid(error.message);
-    throw error;
-  }
 };
 
 const list = async (
@@ -109,7 +99,7 @@ const list = async (
   return artifacts;
 };
 
-type Ownership = "configured" | "managed" | "builtin" | "self-registered";
+type Ownership = "managed" | "builtin" | "self-registered";
 const applicationView = (
   { secretHash, ...client }: ClientConfig,
   source: Ownership,
@@ -236,53 +226,18 @@ export class IdentityRegistry {
     };
   }
 
-  public async validateConfiguration(): Promise<void> {
-    for (const resource of this.#config.resources) {
-      if (
-        resource.resource === this.#builtinResource.resource ||
-        resource.audience === this.#builtinResource.audience
-      )
-        throw new ConfigurationError(
-          "Configured resource collides with the Identity management resource",
-        );
-      if (await this.#database.reads.oauthArtifacts.find(RESOURCE, resource.name))
-        throw new ConfigurationError(`Configured resource "${resource.name}" collides with a managed resource`);
-    }
-    for (const client of this.#config.clients) {
-      if (
-        [ADMIN_CLI_CLIENT_ID, ADMIN_WEB_CLIENT_ID].includes(client.clientId) ||
-        (await this.#database.reads.oauthArtifacts.find(
-          APPLICATION,
-          client.clientId,
-        )) !== null ||
-        (await this.#database.reads.oauthArtifacts.find(
-          DYNAMIC_CLIENT,
-          client.clientId,
-        )) !== null
-      )
-        throw new ConfigurationError(
-          `Configured client "${client.clientId}" collides with an existing application`,
-        );
-    }
+  /**
+   * Gives resources that existed before per-person access was introduced
+   * all-person access, once. New storage carries the marker from the start.
+   */
+  public async migrateResourceAccess(): Promise<void> {
     await this.#database.transaction(async repositories => {
       const store = repositories.oauthArtifacts;
       const now = new Date().toISOString();
-      for (const entry of this.#config.resources) {
-        // Keep names, audiences and indicators bound to their original resource.
-        // A later registration must not inherit another endpoint's human assignments.
-        for (const [model, key] of [[CONFIGURED_NAME, entry.name], [RESOURCE_INDICATOR, entry.resource], [RESOURCE_AUDIENCE, entry.audience]] as const) {
-          const owner = await store.find(model, key);
-          if (!owner) await store.insert(artifact(model, key, { name: entry.name, source: "configured" }, now));
-          else if (owner.payload.name !== entry.name || owner.payload.source !== "configured")
-            throw new ConfigurationError(`Configured resource "${entry.name}" collides with a previous registration`);
-        }
-      }
       const marker = resourceAccessMigrationMarker(now);
       if (await store.find(marker.model, marker.id)) return;
-      const existing = await list(repositories, RESOURCE);
-      for (const name of [...this.#config.resources.map(item => item.name), ...existing.map(item => item.id)]) {
-        await store.insert(artifact(POLICY, name, { mode: "all-people" }, now));
-      }
+      for (const { id } of await list(repositories, RESOURCE))
+        await store.insert(artifact(POLICY, id, { mode: "all-people" }, now));
       await store.insert(marker);
     });
   }
@@ -292,10 +247,6 @@ export class IdentityRegistry {
     return {
       items: [
         { ...this.#builtinResource, source: "builtin" as const },
-        ...this.#config.resources.map((resource) => ({
-          ...resource,
-          source: "configured" as const,
-        })),
         ...managed.map((record) => ({
           ...recordPayload<ResourceConfig>(record),
           source: "managed" as const,
@@ -314,9 +265,6 @@ export class IdentityRegistry {
       items: [
         ...this.#builtinClients.map((client) =>
           applicationView(client, "builtin"),
-        ),
-        ...this.#config.clients.map((client) =>
-          applicationView(client, "configured"),
         ),
         ...managed.map((record) =>
           applicationView(
@@ -371,10 +319,6 @@ export class IdentityRegistry {
     name: string,
     repositories = this.#database.reads,
   ): Promise<ResourceConfig | undefined> {
-    const configured = this.#config.resources.find(
-      (resource) => resource.name === name,
-    );
-    if (configured !== undefined) return configured;
     const record = await repositories.oauthArtifacts.find(RESOURCE, name);
     return record === null ? undefined : recordPayload<ResourceConfig>(record);
   }
@@ -396,7 +340,7 @@ export class IdentityRegistry {
 
   public async canAccessResource(userId: string, indicator: string): Promise<boolean> {
     if (indicator === this.#builtinResource.resource) return true; // Management API checks the live administrator role.
-    const resource = this.#config.resources.find(item => item.resource === indicator) ?? await this.resourceByIndicator(indicator);
+    const resource = await this.resourceByIndicator(indicator);
     if (!resource) return false;
     return await this.#mode(resource.name) === "all-people" ||
       await this.#database.reads.oauthArtifacts.find(MEMBERS(resource.name), userId) !== null;
@@ -453,15 +397,12 @@ export class IdentityRegistry {
 
   public async applicationBranding(id: string): Promise<BrandingPayload> {
     const record = await this.#database.reads.oauthArtifacts.find(BRANDING, id);
-    if (record) return recordPayload<BrandingPayload>(record);
-    const defaults = this.#config.loginBranding?.get(id);
-    return {
-      ...(defaults?.accentColor === undefined ? {} : { accentColor: defaults.accentColor }),
-      ...(defaults?.logoPng === undefined ? {} : { logoPngBase64: defaults.logoPng.toString("base64") }),
-    };
+    return record === null ? {} : recordPayload<BrandingPayload>(record);
   }
 
   public async setApplicationBranding(actor: UserId, id: string, value?: BrandingPayload) {
+    if (value?.accentColor !== undefined && !/^#[0-9a-f]{6}$/iu.test(value.accentColor))
+      throw invalid("accentColor must be a six-digit hex color");
     const encoded = value?.logoPngBase64;
     if (encoded !== undefined) {
       const png = Buffer.from(encoded, "base64");
@@ -501,8 +442,8 @@ export class IdentityRegistry {
     return this.#write(actorId, async (repositories, now) => {
       const id = name ?? values.name;
       if (typeof id !== "string") throw invalid("name is required");
-      const reserved = [this.#builtinResource, ...this.#config.resources];
-      if (reserved.some((resource) => resource.name === id) || await repositories.oauthArtifacts.find(CONFIGURED_NAME, id)) throw readOnly();
+      const builtin = this.#builtinResource;
+      if (id === builtin.name) throw readOnly();
       const { current, prior } = await this.#prior<ResourceConfig>(
         repositories,
         RESOURCE,
@@ -511,7 +452,7 @@ export class IdentityRegistry {
         values.version,
       );
       const { version: _version, ...fields } = values;
-      const resource = parse(parseResources, { ...prior, ...fields, name: id });
+      const resource = parseResource({ ...prior, ...fields, name: id });
       if (new URL(resource.resource).href.includes("#"))
         throw invalid("Resource URL cannot contain a fragment");
       if (resource.audience.length > 2048 || resource.resource.length > 2048)
@@ -527,11 +468,8 @@ export class IdentityRegistry {
       )
         throw invalid("Resource scopes must be unique");
       if (
-        reserved.some(
-          (entry) =>
-            entry.resource === resource.resource ||
-            entry.audience === resource.audience,
-        )
+        builtin.resource === resource.resource ||
+        builtin.audience === resource.audience
       )
         throw conflict();
       // Keep previous identifiers bound to their original resource. Existing
@@ -580,7 +518,6 @@ export class IdentityRegistry {
       if (typeof id !== "string") throw invalid("clientId is required");
       if (
         [ADMIN_CLI_CLIENT_ID, ADMIN_WEB_CLIENT_ID].includes(id) ||
-        this.#config.clients.some((client) => client.clientId === id) ||
         (await repositories.oauthArtifacts.find(DYNAMIC_CLIENT, id)) !== null
       )
         throw readOnly();
@@ -594,7 +531,7 @@ export class IdentityRegistry {
         values.version,
       );
       const { version: _version, secretHash, ...fields } = values;
-      const client = parse(parseClients, {
+      const client = parseApplication({
         ...prior,
         ...fields,
         clientId: id,

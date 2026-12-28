@@ -9,7 +9,7 @@ standalone server that any application can use.
 
 ## API-first architecture
 
-Every product feature must have a documented HTTP API. The console, CLI, and configuration file may provide additional ways to use it. A feature is complete when an integration test exercises its HTTP contract, including authorization and the resulting behavior. Reuse the same service for each entry point. Deployment-wide security policies, including token lifetimes, required MFA, and dynamic client registration, belong in deployment configuration.
+Every product feature must have a documented HTTP API. The console and CLI may provide additional ways to use it. A feature is complete when an integration test exercises its HTTP contract, including authorization and the resulting behavior. Reuse the same service for each entry point. Deployment-wide security policies, including token lifetimes, required MFA, and dynamic client registration, belong in deployment configuration.
 
 ## What it does
 
@@ -19,12 +19,12 @@ Every product feature must have a documented HTTP API. The console, CLI, and con
 | Protect an API | Audience-bound RS256 JWT access tokens per resource (RFC 8707 resource indicators), validated offline against the JWKS |
 | Service-to-service calls | Service accounts with `client_credentials` clients, limited to one resource and an explicit scope list; rotate and revoke at any time |
 | Agents and MCP servers | Optional Dynamic Client Registration and Client ID Metadata Documents, restricted to scopes you allow |
-| Account security | Argon2id passwords (12+ characters), optional or mandatory TOTP second factor, per-account sign-in throttling, rotating refresh tokens with reuse detection |
+| Account security | Argon2id passwords (12+ characters, three character classes), optional or mandatory TOTP second factor, per-account sign-in throttling, rotating refresh tokens with reuse detection |
 | Admin console | Browser-based management of people, applications, protected resources, service accounts and audit history at `<issuer>/admin/` |
-| Operations | Signing-key rotation, audit log, health endpoints, offline admin tool (`idctl`) |
+| Operations | Signing-key rotation, audit log, health endpoints, offline admin tool (`idctl`) for the same tasks as the console |
 
-For the limits on upstream login, account recovery and authorization, see
-[docs/security.md](docs/security.md) for the limits that matter.
+[docs/security.md](docs/security.md) describes the limits on upstream login,
+account recovery and authorization.
 
 ## Quick start
 
@@ -34,8 +34,7 @@ Requires Node.js 24.7+ and pnpm 11.
 pnpm install
 pnpm build
 
-cp .env.example .env                       # set IDENTITY_ISSUER
-cp identity.example.json identity.json     # describe your APIs and applications
+cp .env.example .env     # set IDENTITY_ISSUER
 
 # First administrator (reads the password from standard input)
 pnpm idctl bootstrap-admin --login you@example.com --name "Your Name"
@@ -43,8 +42,22 @@ pnpm idctl bootstrap-admin --login you@example.com --name "Your Name"
 pnpm start
 ```
 
-`pnpm idctl` reads the same environment as the server; export the variables
-from `.env` or run it as `node --env-file=.env apps/server/dist/admin.js`.
+Then register an application and, if you have one, the API it calls. Use the
+console at `<issuer>/admin/`, the Management API or `idctl`; changes take effect
+without a restart:
+
+```sh
+export IDENTITY_ADMIN_LOGIN=you@example.com
+
+pnpm idctl application add --client-id wiki --name "Team wiki" \
+  --redirect-uri https://wiki.example.com/oauth/callback --confidential
+
+pnpm idctl resource add --name orders --url https://orders.example.com/api \
+  --scopes orders:read,orders:write
+pnpm idctl resource access --resource orders --mode all-people   # default: only people you assign
+```
+
+`pnpm start` and `pnpm idctl` both read `.env`.
 
 The OpenID Connect discovery document is at
 `<issuer>/.well-known/openid-configuration`.
@@ -54,18 +67,18 @@ A container image builds from the `Containerfile`:
 ```sh
 docker build -f Containerfile -t nightmoss-identity .
 docker run --rm -p 8080:8080 -v identity-data:/data \
-  -v ./identity.json:/config/identity.json:ro \
   -e IDENTITY_ISSUER=https://id.example.com nightmoss-identity
 ```
 
 ## Documentation
 
-- [Configuration](docs/configuration.md) — environment variables and the
-  resources/clients file
-- [Sign-in for applications](docs/applications.md) — connecting an OIDC client
+- [Configuration](docs/configuration.md) — environment variables
+- [Sign-in for applications](docs/applications.md) — registering and
+  connecting an OIDC client, sign-in page branding
 - [Machine-to-machine](docs/machine-to-machine.md) — service accounts and
   `client_credentials`
-- [Protecting an API](docs/resource-servers.md) — validating access tokens
+- [Protecting an API](docs/resource-servers.md) — registering an
+  API, validating access tokens, who may use it
 - [Administration](docs/administration.md) — `idctl` and the Management API
 - [Security model](docs/security.md)
 

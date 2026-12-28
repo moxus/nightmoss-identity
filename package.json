@@ -13,7 +13,7 @@
     "test": "pnpm run build && pnpm --recursive --if-present run test",
     "clean": "pnpm --recursive --if-present run clean",
     "start": "node --env-file-if-exists=.env apps/server/dist/main.js",
-    "idctl": "node apps/server/dist/admin.js"
+    "idctl": "node --env-file-if-exists=.env apps/server/dist/admin.js"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

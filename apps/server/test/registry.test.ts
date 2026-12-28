@@ -12,7 +12,7 @@ import {
   WEB_SECRET,
 } from "./support.js";
 
-test("management registry persists writes, protects configured records, and supplies live issuer policy", async (t) => {
+test("management registry persists writes, protects built-in records, and supplies live issuer policy", async (t) => {
   const harness = await start(t, {
     environment: { IDENTITY_ALLOW_DYNAMIC_REGISTRATION: "true" },
   });
@@ -23,18 +23,18 @@ test("management registry persists writes, protects configured records, and supp
   const applications = `${base}/v1/applications`;
 
   assert.equal((await app.inject({ url: resources })).statusCode, 401);
-  const configured = await app.inject({
+  const builtin = await app.inject({
     url: applications,
     headers: { authorization },
   });
-  assert.equal(configured.statusCode, 200, configured.body);
-  assert.match(configured.body, /"configured"/u);
-  assert.doesNotMatch(configured.body, /secretHash|sha256:/u);
+  assert.equal(builtin.statusCode, 200, builtin.body);
+  assert.match(builtin.body, /"builtin"/u);
+  assert.doesNotMatch(builtin.body, /secretHash|sha256:/u);
   assert.equal(
     (
       await app.inject({
         method: "PATCH",
-        url: `${resources}/orders`,
+        url: `${resources}/identity-management`,
         headers: { authorization },
         payload: { scopes: ["changed"] },
       })
@@ -45,7 +45,7 @@ test("management registry persists writes, protects configured records, and supp
     (
       await app.inject({
         method: "PATCH",
-        url: `${applications}/wiki`,
+        url: `${applications}/nightmoss-identity-cli`,
         headers: { authorization },
         payload: { name: "Changed" },
       })
@@ -273,12 +273,12 @@ test("resource access is shared by person and resource, audited and migrated onc
   const newResource = { name: "archive", resource: "https://archive.example.test", scopes: ["archive:read"] };
   assert.equal((await h.app.inject({ method: "POST", url: "/v1/resources", headers, payload: newResource })).statusCode, 201);
   await identity.database.transaction(async repos => { await repos.oauthArtifacts.destroy("ResourceAccessMigration", "v1"); });
-  await identity.registry.validateConfiguration();
+  await identity.registry.migrateResourceAccess();
   assert.equal((await check(path)).mode, "all-people");
   assert.equal((await check("/v1/resources/archive/access")).mode, "all-people");
   const update = await h.app.inject({ method: "PUT", url: path, headers, payload: { mode: "assigned" } });
   assert.equal(update.statusCode, 200, update.body);
-  await identity.registry.validateConfiguration();
+  await identity.registry.migrateResourceAccess();
   assert.equal((await check(path)).mode, "assigned");
 });
 
@@ -307,12 +307,12 @@ test("administrator branding API updates live interactions and persists override
   assert.equal(login.statusCode, 200);
   assert.ok(login.body.includes("--primary: #620099"));
   assert.ok(login.body.includes("data:image/png;base64," + logoPngBase64));
-  const other = await buildServer({ ...h.config, loginBranding: new Map([["wiki", { accentColor: "#222222" }]]) }, { logger: false });
+  const other = await buildServer(h.config, { logger: false });
   t.after(() => other.close());
   assert.deepEqual((await other.app.inject({ url, headers })).json(), branding);
   assert.equal((await other.app.inject({ method: "PUT", url, headers, payload: {} })).statusCode, 204);
   assert.deepEqual((await other.app.inject({ url, headers })).json(), {});
   assert.equal((await other.app.inject({ method: "DELETE", url, headers })).statusCode, 204);
-  assert.deepEqual((await other.app.inject({ url, headers })).json(), { accentColor: "#222222" });
+  assert.deepEqual((await other.app.inject({ url, headers })).json(), {});
   assert.ok(!(await h.app.inject(interaction)).body.includes("--primary: #620099"));
 });
