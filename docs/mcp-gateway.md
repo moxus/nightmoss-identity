@@ -17,9 +17,12 @@ The gateway
 - replaces the access token with the internal token and forwards only a fixed
   set of headers, in both directions. The MCP server never sees the user's token;
 - binds each `Mcp-Session-Id` to the account and client that opened it. Handles
-  that an MCP server returns inside its results are not covered;
+  that an MCP server returns inside its results are not covered. An account can
+  hold 100 sessions; opening more drops its own least recently used one;
+- ends a request or stream at the latest one minute after its token expired, so
+  that withdrawn access also ends open connections;
 - limits body size (2 MiB), requests per minute and requests in flight (16) per
-  account and client;
+  account and client. All clients of an account together get four times that;
 - logs account, client, method, status and duration as JSON, never tokens or
   content.
 
@@ -58,4 +61,4 @@ docker build -f apps/mcp-gateway/Containerfile -t mcp-gateway .
 | `MCP_GATEWAY_AUDIENCE` | the resource | Expected `aud` claim, if the resource has a different audience. |
 | `MCP_GATEWAY_RESOURCE_NAME` | host name | Name shown by clients. |
 | `MCP_GATEWAY_HOST`, `MCP_GATEWAY_PORT` | `127.0.0.1`, `8080` | Listening address. Put a TLS proxy in front. |
-| `MCP_GATEWAY_REQUESTS_PER_MINUTE` | `300` | Limit per account and client. |
+| `MCP_GATEWAY_REQUESTS_PER_MINUTE` | `300` | Limit per account and client; an account gets four times that in total. |

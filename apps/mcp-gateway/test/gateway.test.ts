@@ -110,6 +110,7 @@ before(async () => {
     log: (entry) => logs.push(entry),
     now: () => clock,
     upstreamIdleTimeoutMs: 300,
+    expiryGraceMs: 100,
   });
   base = await listen(gateway);
 });
@@ -283,6 +284,36 @@ test("streams events as they arrive", async () => {
   assert.equal(Buffer.from(second.value ?? []).toString(), "data: two\n\n");
 });
 
+test("ends a stream when its token expires", async () => {
+  const closed = Promise.withResolvers<void>();
+  respond = (_request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const timer = setInterval(() => response.write(": ping\n\n"), 50);
+    response.on("close", () => {
+      clearInterval(timer);
+      closed.resolve();
+    });
+  };
+  const response = await post(await token({}, { expires: "2s" }));
+  assert.equal(response.status, 200);
+  await assert.rejects(response.text());
+  await closed.promise;
+});
+
+test("answers 401 when the token expires before the upstream does", async () => {
+  respond = (_request, response) => {
+    // Keeps the connection busy without completing the response headers.
+    const timer = setInterval(() => response.writeProcessing(), 50);
+    response.on("close", () => clearInterval(timer));
+  };
+  const response = await post(await token({}, { expires: "2s" }));
+  assert.equal(response.status, 401);
+  assert.match(
+    response.headers.get("www-authenticate") ?? "",
+    /error="invalid_token"/u,
+  );
+});
+
 test("cancels the upstream request when the client goes away", async () => {
   const closed = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -337,6 +368,16 @@ test("limits requests per account and client", async () => {
   const limited = await post(bearer);
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get("retry-after"), "10");
+  assert.equal((await post(await token())).status, 200);
+});
+
+test("limits an account across all of its clients", async () => {
+  for (let index = 0; index < 80; index += 1) {
+    const bearer = await token({ sub: "usr_many", client_id: `c${index % 8}` });
+    assert.equal((await post(bearer)).status, 200);
+  }
+  const another = await token({ sub: "usr_many", client_id: "fresh" });
+  assert.equal((await post(another)).status, 429);
   assert.equal((await post(await token())).status, 200);
 });
 

@@ -34,12 +34,20 @@ export interface GatewayOptions {
   readonly log?: (entry: AccessLogEntry) => void;
   readonly now?: () => number;
   readonly upstreamIdleTimeoutMs?: number;
+  readonly expiryGraceMs?: number;
 }
 
 const MAXIMUM_BODY_BYTES = 2 * 1_024 * 1_024;
 const CONCURRENT_REQUESTS = 16;
+// Clients register themselves, so limits per client alone could be multiplied
+// at will. An account gets this many times the limits of one client.
+const ACCOUNT_LIMIT_FACTOR = 4;
 const SESSION_IDLE_MS = 60 * 60_000;
-const MAXIMUM_SESSIONS = 1_000;
+const SESSIONS_PER_ACCOUNT = 100;
+const MAXIMUM_SESSIONS = 10_000;
+// Lets a call that is already running finish when its token expires.
+const EXPIRY_GRACE_MS = 60_000;
+const MAXIMUM_TIMER_MS = 2 ** 31 - 1;
 const METHODS = new Set(["GET", "POST", "DELETE"]);
 const SESSION_HEADER = "mcp-session-id";
 const WELL_KNOWN = "/.well-known/oauth-protected-resource";
@@ -116,10 +124,21 @@ export function createGateway(options: GatewayOptions): Server {
   const now = options.now ?? Date.now;
   const log = options.log ?? (() => undefined);
   const upstreamIdleTimeoutMs = options.upstreamIdleTimeoutMs ?? 90_000;
-  const sessions = new SessionOwners(SESSION_IDLE_MS, MAXIMUM_SESSIONS, now);
-  const limiter = new RequestLimiter(
+  const expiryGraceMs = options.expiryGraceMs ?? EXPIRY_GRACE_MS;
+  const sessions = new SessionOwners(
+    SESSION_IDLE_MS,
+    SESSIONS_PER_ACCOUNT,
+    MAXIMUM_SESSIONS,
+    now,
+  );
+  const clientLimiter = new RequestLimiter(
     configuration.requestsPerMinute,
     CONCURRENT_REQUESTS,
+    now,
+  );
+  const accountLimiter = new RequestLimiter(
+    configuration.requestsPerMinute * ACCOUNT_LIMIT_FACTOR,
+    CONCURRENT_REQUESTS * ACCOUNT_LIMIT_FACTOR,
     now,
   );
   const endpoint = configuration.resource.pathname;
@@ -182,6 +201,7 @@ export function createGateway(options: GatewayOptions): Server {
     response: ServerResponse,
     body: Buffer,
     owner: string,
+    principal: AccessTokenPrincipal,
   ): Promise<void> =>
     new Promise((resolve) => {
       const session = request.headers[SESSION_HEADER] as string | undefined;
@@ -194,18 +214,34 @@ export function createGateway(options: GatewayOptions): Server {
         },
       });
       let failed = false;
-      const unavailable = (status = 502): void => {
+      const fail = (
+        status: number,
+        body: object,
+        headers?: OutgoingHttpHeaders,
+      ): void => {
         // Destroying the upstream request below reports a second error.
         if (failed) return;
         failed = true;
-        answer(request, response, status, rpcError("The MCP server is unavailable"));
+        answer(request, response, status, body, headers);
         upstream.destroy();
         resolve();
       };
+      const unavailable = (status = 502): void =>
+        fail(status, rpcError("The MCP server is unavailable"));
+      // The token is checked when a request starts. A stream must not outlive
+      // it: the client reconnects with a new token, if it still gets one.
+      const expiry = setTimeout(
+        () => fail(401, { error: "invalid_token" }, challenge("invalid_token")),
+        Math.min(
+          Math.max(principal.expiresAt * 1_000 - Date.now(), 0) + expiryGraceMs,
+          MAXIMUM_TIMER_MS,
+        ),
+      );
       upstream.setTimeout(upstreamIdleTimeoutMs, () => unavailable(504));
       upstream.on("error", () => unavailable());
       // Closing the response is how MCP clients cancel a request.
       response.on("close", () => {
+        clearTimeout(expiry);
         upstream.destroy();
         resolve();
       });
@@ -215,8 +251,11 @@ export function createGateway(options: GatewayOptions): Server {
         // the client into a pointless new sign-in.
         if (status === 401 || status === 403) return unavailable();
         const opened = incoming.headers[SESSION_HEADER];
-        if (typeof opened === "string" && !sessions.claim(opened, owner))
-          return unavailable();
+        if (
+          typeof opened === "string" &&
+          !sessions.claim(opened, owner, principal.subject)
+        )
+          return unavailable(503);
         if (
           session !== undefined &&
           (status === 404 || (request.method === "DELETE" && status < 300))
@@ -284,8 +323,11 @@ export function createGateway(options: GatewayOptions): Server {
       return;
     }
     const owner = JSON.stringify([principal.subject, principal.clientId]);
-    const release = limiter.enter(owner);
-    if (release === undefined) {
+    const releaseClient = clientLimiter.enter(owner);
+    const releaseAccount =
+      releaseClient && accountLimiter.enter(principal.subject);
+    if (releaseClient === undefined || releaseAccount === undefined) {
+      releaseClient?.();
       answer(request, response, 429, rpcError("Too many requests"), {
         "retry-after": "10",
       });
@@ -300,12 +342,13 @@ export function createGateway(options: GatewayOptions): Server {
         answer(request, response, 404, rpcError("Initialize a new session"));
         return;
       }
-      await forward(request, response, await readBody(request), owner);
+      await forward(request, response, await readBody(request), owner, principal);
     } catch (error) {
       if (!(error instanceof BodyTooLarge)) throw error;
       answer(request, response, 413, rpcError("The request is too large"));
     } finally {
-      release();
+      releaseClient();
+      releaseAccount();
     }
   };
 

@@ -1,31 +1,49 @@
+interface SessionEntry {
+  /** Account and client that opened the session. */
+  readonly owner: string;
+  readonly account: string;
+  readonly usedAt: number;
+}
+
 /**
  * Remembers which account and client opened an MCP session, so that a session
  * ID is useless to anyone else. Kept in memory: after a restart clients get
  * 404 and initialize again, as the MCP specification asks them to.
  */
 export class SessionOwners {
-  readonly #entries = new Map<string, { owner: string; usedAt: number }>();
+  readonly #entries = new Map<string, SessionEntry>();
 
   public constructor(
     private readonly idleMs: number,
+    private readonly perAccount: number,
     private readonly maximum: number,
     private readonly now: () => number,
   ) {}
 
-  public claim(session: string, owner: string): boolean {
+  /**
+   * Registers a session. An account at its limit loses its own least recently
+   * used session, never someone else's; when the table is full, new sessions
+   * are refused.
+   */
+  public claim(session: string, owner: string, account: string): boolean {
     const existing = this.#live(session);
-    if (existing !== undefined && existing.owner !== owner) return false;
-    this.#touch(session, owner);
-    if (this.#entries.size > this.maximum) {
-      const oldest = this.#entries.keys().next().value;
-      if (oldest !== undefined) this.#entries.delete(oldest);
-    }
+    if (existing !== undefined) return this.use(session, owner);
+    this.#dropIdle();
+    const own = [...this.#entries].filter(
+      ([, entry]) => entry.account === account,
+    );
+    const oldest = own[0];
+    if (oldest !== undefined && own.length >= this.perAccount)
+      this.#entries.delete(oldest[0]);
+    if (this.#entries.size >= this.maximum) return false;
+    this.#touch(session, owner, account);
     return true;
   }
 
   public use(session: string, owner: string): boolean {
-    if (this.#live(session)?.owner !== owner) return false;
-    this.#touch(session, owner);
+    const entry = this.#live(session);
+    if (entry?.owner !== owner) return false;
+    this.#touch(session, owner, entry.account);
     return true;
   }
 
@@ -34,12 +52,19 @@ export class SessionOwners {
   }
 
   // Re-inserting keeps the map ordered from least to most recently used.
-  #touch(session: string, owner: string): void {
+  #touch(session: string, owner: string, account: string): void {
     this.#entries.delete(session);
-    this.#entries.set(session, { owner, usedAt: this.now() });
+    this.#entries.set(session, { owner, account, usedAt: this.now() });
   }
 
-  #live(session: string): { owner: string } | undefined {
+  #dropIdle(): void {
+    for (const [session, entry] of this.#entries) {
+      if (this.now() - entry.usedAt <= this.idleMs) return;
+      this.#entries.delete(session);
+    }
+  }
+
+  #live(session: string): SessionEntry | undefined {
     const entry = this.#entries.get(session);
     if (entry === undefined) return undefined;
     if (this.now() - entry.usedAt <= this.idleMs) return entry;
@@ -48,7 +73,7 @@ export class SessionOwners {
   }
 }
 
-/** Limits requests per minute and requests in flight for each owner. */
+/** Limits requests per minute and requests in flight for each key. */
 export class RequestLimiter {
   #windowStart = 0;
   readonly #counts = new Map<string, number>();
