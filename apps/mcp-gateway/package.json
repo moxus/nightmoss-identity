@@ -1,0 +1,21 @@
+{
+  "name": "@nightmoss-identity/mcp-gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "pnpm run build:test && node --test dist-test/test/*.test.js",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('dist-test', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@nightmoss-identity/token-validation": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "jose": "^6.2.4",
+    "typescript": "^6.0.0"
+  }
+}
