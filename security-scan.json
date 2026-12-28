@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "prepare": [
+    ["pnpm", "run", "build"],
+    ["pnpm", "--filter", "@nightmoss-identity/server", "run", "build:test"]
+  ],
+  "start": {
+    "command": ["node", "apps/server/dist/main.js"],
+    "env": {
+      "IDENTITY_ISSUER": "{baseUrl}",
+      "IDENTITY_DATA_DIR": "{dataDir}",
+      "IDENTITY_HTTP_HOST": "127.0.0.1",
+      "IDENTITY_HTTP_PORT": "{port}",
+      "IDENTITY_ACCESS_TOKEN_TTL_SECONDS": "7200",
+      "IDENTITY_BOOTSTRAP_TOKEN_SHA256": "LwI99ZnDxELZDjAU3yKCtE0VUXhAscN8Cuc-ljFRY-Q"
+    },
+    "readyPath": "/health/ready"
+  },
+  "setup": { "command": ["node", "apps/server/dist-test/test/scan-setup.js"] },
+  "authCheck": { "path": "/v1/users", "expect": 200 },
+  "api": {
+    "schema": "docs/openapi.json",
+    "role": "administrator",
+    "rateLimit": "550/m",
+    "routesCommand": ["node", "apps/server/dist-test/test/openapi.js", "--routes"]
+  },
+  "web": {
+    "startPaths": ["/admin/", "/setup"],
+    "roles": ["anonymous", "administrator"],
+    "importApi": true
+  }
+}

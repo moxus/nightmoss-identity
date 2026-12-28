@@ -3,7 +3,7 @@ import { registerIdentityManagementApi } from "@nightmoss-identity/identity-api"
 import { IdentityServiceError } from "@nightmoss-identity/identity-services";
 import { createAccessTokenValidator } from "@nightmoss-identity/token-validation";
 import { createLocalJWKSet } from "jose";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
 import { createAdminSessions } from "./admin-session.js";
 import {
   MANAGEMENT_AUDIENCE,
@@ -33,6 +33,8 @@ export interface BuildOptions {
   readonly logger?: boolean;
   /** Replaces the outbound fetch for client metadata documents in tests. */
   readonly fetch?: typeof globalThis.fetch;
+  /** Observes every registered route; used to generate the API description. */
+  readonly onRoute?: (route: RouteOptions) => void;
 }
 
 export const buildServer = async (
@@ -63,6 +65,8 @@ export const buildServer = async (
           },
         }),
   });
+  const { onRoute } = options;
+  if (onRoute !== undefined) app.addHook("onRoute", (route) => onRoute(route));
   const identity = await initializeIdentity(
     config,
     (event) => app.log.info({ audit: event }, event.event),

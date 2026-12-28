@@ -12,7 +12,8 @@
     "build:test": "tsc -p tsconfig.test.json",
     "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "pnpm run build:test && node --test dist-test/test/*.test.js",
-    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('dist-test', { recursive: true, force: true })\""
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('dist-test', { recursive: true, force: true })\"",
+    "openapi": "pnpm run build:test && node dist-test/test/openapi.js"
   },
   "dependencies": {
     "@nightmoss-identity/http-kit": "workspace:*",
