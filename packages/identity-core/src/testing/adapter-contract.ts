@@ -4,6 +4,7 @@ import type { IdentityDatabaseAdapter } from "../storage.js";
 import {
   IdentityConflictError,
   IdentityAlreadyExistsError,
+  IdentityStorageError,
 } from "../errors.js";
 import {
   identityId,
@@ -141,6 +142,43 @@ export function identityDatabaseAdapterContract(
         });
         assert.deepEqual(second.items.map(({ type }) => type), ["new_a", "old"]);
         assert.equal(second.nextCursor, undefined);
+      }));
+
+    it("rejects cursors it did not issue", () =>
+      withAdapter(async (adapter) => {
+        const encode = (value: string) => Buffer.from(value).toString("base64url");
+        for (const after of ["0", encode("null"), encode("[]"), encode('{"at":1,"id":"x"}'), encode('{"at":"x"}')])
+          for (const list of [
+            () => adapter.reads.users.list({ limit: 1, after }),
+            () => adapter.reads.audit.list({ limit: 1, after }),
+            () => adapter.reads.setupCredentials.listByUser(user().id, { limit: 1, after }),
+            () => adapter.reads.oauthArtifacts.listByModel("Client", { limit: 1, after }),
+          ])
+            await assert.rejects(
+              async () => list(),
+              (error) => error instanceof IdentityStorageError && error.code === "invalid_cursor",
+            );
+      }));
+
+    it("reports a login that is already taken when a user changes", () =>
+      withAdapter(async (adapter) => {
+        const value = user();
+        const other: IdentityUser = {
+          ...value,
+          id: identityId("usr_other"),
+          normalizedLogin: "other@example.test",
+        };
+        await adapter.transaction((r) => r.users.insert(value));
+        await adapter.transaction((r) => r.users.insert(other));
+        await assert.rejects(
+          adapter.transaction((r) =>
+            r.users.compareAndSet(
+              { ...other, normalizedLogin: value.normalizedLogin, version: 1 },
+              0,
+            ),
+          ),
+          IdentityAlreadyExistsError,
+        );
       }));
 
     it("enforces user uniqueness and optimistic updates", () =>

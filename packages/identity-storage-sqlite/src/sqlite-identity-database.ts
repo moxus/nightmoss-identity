@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  decodePageCursor,
   resourceAccessMigrationMarker,
   IdentityAlreadyExistsError,
   IdentityConflictError,
@@ -482,9 +483,7 @@ function listSetupCredentials(
   const after =
     page.after === undefined
       ? undefined
-      : parse<{ at: string; id: string }>(
-          Buffer.from(page.after, "base64url").toString(),
-        );
+      : decodePageCursor(page.after);
   const rows = db
     .prepare(
       "SELECT id,created_at,json FROM setup_credentials WHERE user_id=? AND (? IS NULL OR created_at>? OR(created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?",
@@ -587,9 +586,7 @@ function list<T>(
   const a =
     p.after === undefined
       ? undefined
-      : parse<{ at: string; id: string }>(
-          Buffer.from(p.after, "base64url").toString(),
-        );
+      : decodePageCursor(p.after);
   const direction = newestFirst ? "DESC" : "ASC";
   const comparison = newestFirst ? "<" : ">";
   const seek = a ? `AND (created_at,id) ${comparison} (?,?)` : "";
@@ -633,9 +630,7 @@ function listArtifacts(
   const after =
     page.after === undefined
       ? undefined
-      : (JSON.parse(
-          Buffer.from(page.after, "base64url").toString(),
-        ) as { at: string; id: string });
+      : decodePageCursor(page.after);
   const rows = db
     .prepare(
       `SELECT id,created_at,json FROM oauth_artifacts WHERE model=? ${accountId === undefined ? "" : "AND account_id=?"} AND (? IS NULL OR created_at>? OR (created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?`,

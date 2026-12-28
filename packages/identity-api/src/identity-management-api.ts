@@ -1,6 +1,6 @@
 import { identityPage } from "@nightmoss-identity/http-kit/identity-page";
 import { ApiHttpError, consumePrincipalQuota, errorLogFields, failureWindow, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
-import { identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
+import { IdentityStorageError, identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
 import {
   IdentityServiceError,
   MINIMUM_PASSWORD_LENGTH,
@@ -121,7 +121,8 @@ const auditEventSchema = {
     id: { type: "string", minLength: 3, maxLength: 200 },
     type: { type: "string", minLength: 1, maxLength: 200 },
     actorId: { type: "string", minLength: 3, maxLength: 200 },
-    subjectId: { type: "string", minLength: 3, maxLength: 200 },
+    // Also holds resource names, which may be a single character.
+    subjectId: { type: "string", minLength: 1, maxLength: 200 },
     occurredAt: { type: "string" },
     data: { type: "object", additionalProperties: true },
   },
@@ -344,7 +345,7 @@ export async function registerIdentityManagementApi(
       });
       scope.get<{ Params: { id: string } }>(`${base}/v1/users/:id/resource-access`, async request => {
         await requireAdministrator(request, options, "identity:users:read");
-        return registry.personAccess(identityId<"user">(request.params.id));
+        return registry.personAccess(userId(request.params.id));
       });
       scope.put<{ Params: { name: string }; Body: { mode: string } }>(accessPath, {
         schema: { body: { type: "object", properties: { mode: { enum: ["assigned", "all-people"] } }, required: ["mode"], additionalProperties: false } },
@@ -356,7 +357,7 @@ export async function registerIdentityManagementApi(
         method: ["PUT", "DELETE"], url: `${accessPath}/:id`,
         async handler(request) {
           const actor = await requireAdministrator(request, options, "identity:users:write");
-          return registry.setAssignment(actor, request.params.name, identityId<"user">(request.params.id), request.method === "PUT");
+          return registry.setAssignment(actor, request.params.name, userId(request.params.id), request.method === "PUT");
         },
       });
       for (const [collection, list, save] of [
@@ -1051,6 +1052,8 @@ function mapError(error: FastifyError | Error): ProblemError {
             : 400;
     return new IdentityApiError(status, error.code, error.message);
   }
+  if (error instanceof IdentityStorageError && error.code === "invalid_cursor")
+    return new IdentityApiError(400, error.code, error.message);
   if ("validation" in error)
     return new IdentityApiError(400, "invalid_request", "Request is invalid");
   return new IdentityApiError(500, "internal_error", "Internal server error");

@@ -992,7 +992,7 @@
                           },
                           "subjectId": {
                             "type": "string",
-                            "minLength": 3,
+                            "minLength": 1,
                             "maxLength": 200
                           },
                           "occurredAt": {

@@ -1,5 +1,6 @@
 import {
   resourceAccessMigrationMarker,
+  decodePageCursor,
   IdentityAlreadyExistsError,
   IdentityConflictError,
   IdentityNotFoundError,
@@ -480,10 +481,13 @@ async function insert<T extends object>(
     await c.insertOne(doc(id, v), opts(s));
     return v;
   } catch (e) {
-    if (e instanceof MongoServerError && e.code === 11000)
-      throw new IdentityAlreadyExistsError(undefined, { cause: e });
-    throw e;
+    throw translate(e);
   }
+}
+function translate(e: unknown): unknown {
+  return e instanceof MongoServerError && e.code === 11000
+    ? new IdentityAlreadyExistsError(undefined, { cause: e })
+    : e;
 }
 async function find<T>(
   c: Collection<MongoIdentityDocument>,
@@ -509,11 +513,11 @@ async function cas<T extends object & { readonly version: number }>(
   s?: ClientSession,
 ): Promise<T> {
   if (v.version !== e + 1) throw new IdentityConflictError();
-  const result = await c.replaceOne(
-    { _id: id, version: e },
-    doc(id, v),
-    opts(s),
-  );
+  const result = await c
+    .replaceOne({ _id: id, version: e }, doc(id, v), opts(s))
+    .catch((error: unknown) => {
+      throw translate(error);
+    });
   if (result.matchedCount) return v;
   if (
     (await c.findOne({ _id: id }, { ...opts(s), projection: { _id: 1 } })) ===
@@ -559,12 +563,8 @@ async function list<T>(
   direction: 1 | -1 = 1,
 ): Promise<Page<T>> {
   if (p.limit < 1 || p.limit > 200) throw new RangeError("limit");
-  const after = p.after
-    ? (JSON.parse(Buffer.from(p.after, "base64url").toString()) as {
-        at: string;
-        id: string;
-      })
-    : undefined;
+  const after =
+    p.after === undefined ? undefined : decodePageCursor(p.after);
   const comparison = direction === -1 ? "$lt" : "$gt";
   const seek: Document = after
     ? {

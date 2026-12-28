@@ -1,3 +1,4 @@
+import { decodePageCursor } from "../cursor.js";
 import {
   IdentityAlreadyExistsError,
   IdentityConflictError,
@@ -421,10 +422,7 @@ function paginate<T>(
   const after =
     page.after === undefined
       ? undefined
-      : (JSON.parse(Buffer.from(page.after, "base64url").toString("utf8")) as {
-          at: string;
-          id: string;
-        });
+      : decodePageCursor(page.after);
   const direction = order === "desc" ? -1 : 1;
   const compare = (a: string, b: string) => (a === b ? 0 : a < b ? -1 : 1);
   const compareForSort = order === undefined
