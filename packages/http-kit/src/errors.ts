@@ -127,6 +127,8 @@ export function installErrorHandler(app: FastifyInstance): void {
         : 500;
     const isInternal = statusCode === 500 || error instanceof ResponseSchemaValidationError;
     const responseStatus = isInternal ? 500 : statusCode;
+    // The response hides the cause, so the log is the only place to find it.
+    if (isInternal) request.log.error({ err: rawError }, "Request failed");
     const code = isInternal ? "internal_error" : publicCode(error, statusCode);
     const details = isInternal ? {} : publicDetails(error);
     const title = isInternal ? "Internal Server Error" : code.replaceAll("_", " ");

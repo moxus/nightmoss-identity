@@ -237,6 +237,8 @@ export async function registerIdentityManagementApi(
       if (rawError instanceof ApiHttpError || ("code" in rawError && String(rawError.code).startsWith("FST_ERR_") && !("validation" in rawError)))
         throw rawError;
       const error = mapError(rawError);
+      // The response hides the cause, so the log is the only place to find it.
+      if (error.statusCode === 500) request.log.error({ err: rawError }, "Request failed");
       reply.type("application/problem+json").code(error.statusCode).send({
         type: `urn:nightmoss:identity:error:${error.code}`,
         title: error.code.replaceAll("_", " "),
@@ -284,6 +286,7 @@ export async function registerIdentityManagementApi(
             .send(credentialSetupPage({ complete: true }));
         } catch (reason) {
           const error = mapError(reason as Error);
+          if (error.statusCode === 500) request.log.error({ err: reason }, "Request failed");
           return reply
             .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         .header("referrer-policy", "same-origin")
