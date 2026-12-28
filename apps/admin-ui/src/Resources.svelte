@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { sectionNavigation } from "./navigation";
-  import { onMount, tick } from "svelte";
+  import { focusHeading, sectionNavigation } from "./navigation";
+  import { onMount } from "svelte";
   import ResourceAccess from "./ResourceAccess.svelte";
+  import PageHeader from "./PageHeader.svelte";
+  import RecordList from "./RecordList.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
-  import { errorMessage, segment, sourceLabel, type AdminRequest, type Page, type Resource } from "./api";
+  import { segment, sourceLabel, type AdminRequest, type Page, type Resource } from "./api";
 
   const idPattern = String.raw`[a-z][a-z0-9\-]{0,62}`;
 
@@ -20,10 +22,11 @@
   let name = $state("");
   let url = $state("");
   let audience = $state("");
+  let removing: string | undefined = $state();
   let newScope = $state("");
   let scopeError = $state("");
   let scopes: { name: string; dynamic: boolean; machine: boolean }[] = $state([]);
-  let heading: HTMLHeadingElement | undefined = $state();
+  let filter = $state("");
   let scopeInput: HTMLInputElement | undefined = $state();
 
   // Compare the staged form with the saved resource before sending a PATCH.
@@ -47,11 +50,6 @@
     }
     return lines;
   });
-
-  async function focusHeading() {
-    await tick();
-    heading?.focus();
-  }
 
   async function load() {
     loading = true;
@@ -84,8 +82,16 @@
   }
 
   function back() {
-    if (editor && selected) route.up("id", selected.name);
+    if ((editor || removing) && selected) route.up("id", selected.name);
     else route.up();
+  }
+
+  function closeRemoval(message = "") {
+    if (!selected) return;
+    removing = undefined;
+    route.replace("id", selected.name);
+    notice = message;
+    void focusHeading();
   }
 
   function addScope() {
@@ -127,10 +133,10 @@
       resources = previous
         ? resources.map((item) => item.name === saved.name ? saved : item)
         : [...resources, saved];
-      route.replace();
-      selected = undefined;
+      route.replace("id", saved.name);
+      selected = saved;
       editor = false;
-      notice = previous ? "Resource policy updated." : "Endpoint registered.";
+      notice = previous ? "Resource updated." : "Resource added.";
       void focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
@@ -146,10 +152,11 @@
     notice = "";
     saveError = undefined;
     editor = false;
-
+    removing = undefined;
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected && path.length === 3 && path[2] === "edit" && selected.source === "managed") return edit();
-    if (selected && path.length !== 2) route.replace("id", selected.name);
+    if (selected && path.length === 4 && path[2] === "remove-access" && selected.source !== "builtin") removing = path[3];
+    else if (selected && path.length !== 2) route.replace("id", selected.name);
     if (!selected && path.length) route.replace();
     void focusHeading();
   }
@@ -159,26 +166,36 @@
 
 <svelte:window onhashchange={restore} />
 
+{#snippet detailActions()}
+  <button onclick={() => selected && route.go("id", selected.name, "edit")}>Edit resource</button>
+{/snippet}
+
+{#snippet listActions()}
+  <button class="primary" onclick={() => route.go("new")} disabled={loading || !!error}>Add resource</button>
+{/snippet}
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Registrations"}</button>
-  <h1 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit resource policy" : "Add an existing endpoint") : selected?.name}</h1>
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
+  <PageHeader
+    title={editor ? (selected ? "Edit resource" : "Add resource") : removing ? "Remove access" : selected?.name ?? ""}
+    back={{ label: (editor || removing) && selected ? selected.name : "Resources", go: back, disabled: saving }}
+    {notice}
+    error={saveError}
+    actions={!editor && !removing && selected?.source === "managed" ? detailActions : undefined}
+  />
   {#if editor}
-    <p>Set the token policy for an existing API or MCP endpoint.</p>
     <form class="editor" onsubmit={save}>
       <fieldset>
-        <legend>Endpoint details</legend>
+        <legend>Resource details</legend>
         <p>Clients send the resource URL when requesting a token.</p>
         <label>Resource URL <input type="url" required placeholder="https://api.example.com/mcp" bind:value={url} /></label>
         <div class="fields">
-          <label>Registration name <input required pattern={idPattern} readonly={!!selected} bind:value={name} /></label>
+          <label>Name <input required pattern={idPattern} readonly={!!selected} bind:value={name} /></label>
           <label>Token audience <input placeholder="Defaults to resource URL" bind:value={audience} /></label>
         </div>
       </fieldset>
       <fieldset>
         <legend>Scope permissions</legend>
-        <p>Self-registered clients include ChatGPT and Claude. Each checked scope can be requested for this endpoint.</p>
+        <p>Self-registered clients include ChatGPT and Claude. Each checked scope can be requested for this resource.</p>
         {#if scopes.length > 0}
           <div class="table-scroll">
             <table>
@@ -204,52 +221,49 @@
       </fieldset>
       {#if selected && changes.length}
         <section aria-label="Pending changes" class="notice">
-          <h3>Pending changes</h3>
+          <h2>Pending changes</h2>
           <ul>{#each changes as change}<li>{change}</li>{/each}</ul>
         </section>
       {/if}
       <div class="actions">
-        <button type="submit" class="primary" disabled={saving || scopes.length === 0 || (!!selected && !changes.length)}>{selected ? "Save changes" : "Add endpoint"}</button>
+        <button type="submit" class="primary" disabled={saving || scopes.length === 0 || (!!selected && !changes.length)}>{selected ? "Save changes" : "Add resource"}</button>
         <button type="button" onclick={back} disabled={saving}>Cancel</button>
       </div>
     </form>
   {:else if selected}
-    <dl class="details">
-      <dt>Resource URL</dt><dd><code>{selected.resource}</code></dd>
-      <dt>Audience</dt><dd><code>{selected.audience}</code></dd>
-      <dt>Source</dt><dd>{sourceLabel[selected.source]}</dd>
-    </dl>
-    {#if selected.source !== "builtin"}{#key selected.name}<ResourceAccess {api} target={{ resource: selected.name }} />{/key}{/if}
-    <h3>Scope permissions</h3>
-    <div class="table-scroll">
-      <table>
-        <thead><tr><th scope="col">Scope</th><th scope="col">Self-registered clients</th><th scope="col">Service accounts</th></tr></thead>
-        <tbody>
-          {#each selected.scopes as scope (scope)}
-            <tr><th scope="row"><code>{scope}</code></th><td>{selected.dynamicClientScopes.includes(scope) ? "Allowed" : "—"}</td><td>{selected.serviceAccountScopes.includes(scope) ? "Allowed" : "—"}</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-    {#if selected.source === "managed"}<button class="primary more" onclick={() => selected ? route.go("id", selected.name, "edit") : route.go("new")}>Edit policy</button>{/if}
+    {#if !removing}
+      <dl class="details">
+        <dt>Resource URL</dt><dd><code>{selected.resource}</code></dd>
+        <dt>Token audience</dt><dd><code>{selected.audience}</code></dd>
+        <dt>Source</dt><dd>{sourceLabel[selected.source]}</dd>
+      </dl>
+    {/if}
+    {#if selected.source !== "builtin"}
+      {#key `${selected.name}/${removing}`}
+        <ResourceAccess {api} target={{ resource: selected.name }} {removing} remove={(id) => selected && route.go("id", selected.name, "remove-access", id)} cancel={back} close={closeRemoval} clearNotice={() => { notice = ""; }} />
+      {/key}
+    {/if}
+    {#if !removing}
+      <section class="block">
+        <h2>Scope permissions</h2>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Scope</th><th scope="col">Self-registered clients</th><th scope="col">Service accounts</th></tr></thead>
+            <tbody>
+              {#each selected.scopes as scope (scope)}
+                <tr><th scope="row"><code>{scope}</code></th><td>{selected.dynamicClientScopes.includes(scope) ? "Allowed" : "—"}</td><td>{selected.serviceAccountScopes.includes(scope) ? "Allowed" : "—"}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {/if}
   {/if}
 {:else}
-  <p>Choose which existing APIs and MCP endpoints Nightmoss Identity can issue tokens for.</p>
-  <div class="section-heading">
-    <h2 tabindex="-1" bind:this={heading}>Registered endpoints</h2>
-    <button class="primary" onclick={() => selected ? route.go("id", selected.name, "edit") : route.go("new")} disabled={loading}>Add endpoint</button>
-  </div>
+  <PageHeader title="Resources" actions={listActions} />
   <AsyncPanel {loading} {error} retry={load}>
-    {#if resources.length === 0}<p class="empty">No protected resources registered.</p>{/if}
-    {#if notice}<p role="status">{notice}</p>{/if}
-    <ul class="records endpoints">
-      {#each resources as item (item.name)}
-        <li>
-          <div class="record-content"><strong>{item.name}</strong><small><code>{item.resource}</code></small></div>
-          <span class="badge">{sourceLabel[item.source]}</span>
-          <a class="record-link" href={route.href("id", item.name)} onclick={(event) => route.follow(event, "id", item.name)} aria-label={'View registration for ' + item.name}>View registration</a>
-        </li>
-      {/each}
-    </ul>
+    <RecordList label="Resources" detailLabel="URL" code {route} bind:filter rows={resources.map((item) => ({
+      id: item.name, name: item.name, detail: item.resource, source: sourceLabel[item.source],
+    }))} />
   </AsyncPanel>
 {/if}

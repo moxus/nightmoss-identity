@@ -35,7 +35,7 @@ export function identityPage(title: string, body: string, branding?: LoginBrandi
     .identity-page form { display: grid; gap: 12px; margin-top: 18px; }
     .identity-page form > button { justify-self: start; }
     .inline { display: flex; align-items: center; gap: 8px; }
-    .error, .warning { padding: 12px 16px; border-left: 3px solid #E4002B; background: var(--tint); color: var(--ink); }
+    .error, .warning { padding: 12px 16px; border-left: 3px solid var(--signal); background: var(--tint); color: var(--ink); }
     .warning { border-color: var(--ink); }
     .codes { columns: 2; padding-left: 1.3rem; }
     details { margin-block: 16px; } summary { cursor: pointer; }

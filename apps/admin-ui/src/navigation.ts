@@ -1,3 +1,10 @@
+import { tick } from "svelte";
+
+export async function focusHeading() {
+  await tick();
+  document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true });
+}
+
 // Keep record identifiers in their own segment, including identifiers containing slashes.
 export function sectionNavigation(section: string) {
   const root = "#" + section;

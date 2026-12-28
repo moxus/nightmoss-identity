@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import { request, RequestError, errorMessage, type AdminRequest, type Session } from "./api";
+  import { focusHeading } from "./navigation";
+  import PageHeader from "./PageHeader.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import People from "./People.svelte";
   import Accounts from "./Accounts.svelte";
@@ -20,13 +22,11 @@
   type SectionId = (typeof sections)[number]["id"];
   const readSection = () => sections.find(({ id }) => `#${id}` === location.hash.split("/")[0])?.id ?? "overview";
   let section: SectionId = $state(readSection());
-  const title = $derived(sections.find(({ id }) => id === section)?.label);
   let session: Session | undefined = $state();
   let pending = $state(true);
   let failure: unknown = $state();
   let signingOut = $state(false);
   let logoutError: unknown = $state();
-  let content: HTMLElement | undefined = $state();
 
   async function authenticate() {
     pending = true;
@@ -73,8 +73,7 @@
     const next = readSection();
     if (next === section) return;
     section = next;
-    await tick();
-    content?.querySelector("h1")?.focus({ preventScroll: true });
+    await focusHeading();
     window.scrollTo(0, 0);
   }
 
@@ -106,18 +105,10 @@
       {/each}
     </nav>
 
-    <main id="content" tabindex="-1" bind:this={content}>
+    <main id="content" tabindex="-1">
       {#if logoutError}<p class="notice error" role="alert">{errorMessage(logoutError)}</p>{/if}
-      {#if section !== "people"}
-      <div class="page-heading">
-        <h1 tabindex="-1">{section === "overview" ? "Identity administration" : section === "resources" ? "Protected resources" : title}</h1>
-        {#if section === "overview"}
-          <p>Manage access for people, applications, and automated services.</p>
-        {/if}
-      </div>
-      {/if}
-
       {#if section === "overview"}
+        <PageHeader title="Overview" />
         <h2>Manage access</h2>
         <div class="directory">
           {#each sections.slice(1, 5) as entry (entry.id)}

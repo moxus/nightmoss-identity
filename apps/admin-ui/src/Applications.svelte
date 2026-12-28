@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { sectionNavigation } from "./navigation";
-  import { onMount, tick } from "svelte";
+  import { focusHeading, sectionNavigation } from "./navigation";
+  import { onMount } from "svelte";
+  import PageHeader from "./PageHeader.svelte";
+  import RecordList from "./RecordList.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
-  import { errorMessage, segment, sourceLabel, type AdminRequest, type Application, type Page } from "./api";
+  import { segment, sourceLabel, type AdminRequest, type Application, type Page } from "./api";
 
   const idPattern = String.raw`[A-Za-z0-9][A-Za-z0-9._\-]{2,99}`;
 
@@ -24,15 +26,10 @@
   let postLogoutRedirectUris = $state("");
   let secretPolicy: "keep" | "generate" | "public" = $state("public");
   let issuedSecret = $state("");
-  let heading: HTMLHeadingElement | undefined = $state();
+  let filter = $state("");
 
   const lines = (value: string) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-
-  async function focusHeading() {
-    await tick();
-    heading?.focus();
-  }
 
   async function load() {
     loading = true;
@@ -97,7 +94,7 @@
       route.replace("id", saved.clientId);
       selected = saved;
       editor = false;
-      notice = previous ? "Application updated." : "Application registered.";
+      notice = previous ? "Application updated." : "Application added.";
       issuedSecret = newSecret;
       if (!issuedSecret) void focusHeading();
     } catch (reason) {
@@ -127,17 +124,28 @@
 
 <svelte:window onhashchange={restore} />
 
+{#snippet detailActions()}
+  <button onclick={() => selected && route.go("id", selected.clientId, "edit")}>Edit application</button>
+{/snippet}
+
+{#snippet listActions()}
+  <button class="primary" onclick={() => route.go("new")} disabled={loading || !!error}>Add application</button>
+{/snippet}
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {editor && selected ? selected.name : "Applications"}</button>
-  <h1 tabindex="-1" bind:this={heading}>{editor ? (selected ? "Edit application" : "Register application") : selected?.name}</h1>
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
+  <PageHeader
+    title={editor ? (selected ? "Edit application" : "Add application") : selected?.name ?? ""}
+    back={{ label: editor && selected ? selected.name : "Applications", go: back, disabled: saving }}
+    {notice}
+    error={saveError}
+    actions={!editor && selected?.source === "managed" ? detailActions : undefined}
+  />
   {#if editor}
     <form class="editor" onsubmit={save}>
       <fieldset>
         <legend>Client details</legend>
         <div class="fields">
-          <label>Application name <input required bind:value={name} /></label>
+          <label>Name <input required bind:value={name} /></label>
           <label>Client ID <input required minlength="3" maxlength="100" pattern={idPattern} readonly={!!selected} bind:value={clientId} /></label>
         </div>
         <label>Application type
@@ -165,7 +173,7 @@
         {/if}
       </fieldset>
       <div class="actions">
-        <button type="submit" class="primary" disabled={saving}>{selected ? "Save changes" : "Register application"}</button>
+        <button type="submit" class="primary" disabled={saving}>{selected ? "Save changes" : "Add application"}</button>
         <button type="button" onclick={back} disabled={saving}>Cancel</button>
       </div>
     </form>
@@ -173,30 +181,18 @@
     <dl class="details">
       <dt>Client ID</dt><dd><code>{selected.clientId}</code></dd>
       <dt>Application type</dt><dd>{selected.applicationType === "web" ? "Web" : "Native"}</dd>
-      <dt>Registration source</dt><dd>{sourceLabel[selected.source]}</dd>
+      <dt>Source</dt><dd>{sourceLabel[selected.source]}</dd>
       <dt>Client authentication</dt><dd>{selected.confidential ? "Client secret" : "Public client"}</dd>
       <dt>Redirect URLs</dt><dd>{#each selected.redirectUris as uri (uri)}<div><code>{uri}</code></div>{/each}</dd>
       <dt>Post-logout redirect URLs</dt><dd>{#each selected.postLogoutRedirectUris as uri (uri)}<div><code>{uri}</code></div>{:else}None{/each}</dd>
     </dl>
-    {#if selected.source === "managed"}<button class="primary more" onclick={() => selected ? route.go("id", selected.clientId, "edit") : route.go("new")}>Edit application</button>{/if}
   {/if}
 {:else}
-  <p>Review the OAuth clients registered with this issuer and configure how managed applications sign in.</p>
-  <div class="section-heading">
-    <h2 tabindex="-1" bind:this={heading}>Registered clients</h2>
-    <button class="primary" onclick={() => selected ? route.go("id", selected.clientId, "edit") : route.go("new")} disabled={loading}>Register application</button>
-  </div>
+  <PageHeader title="Applications" actions={listActions} />
   <AsyncPanel {loading} {error} retry={load}>
-    {#if applications.length === 0}<p class="empty">No applications registered.</p>{/if}
-    <ul class="records">
-      {#each applications as item (item.clientId)}
-        <li>
-          <div class="record-content"><strong>{item.name}</strong><small><code>{item.clientId}</code></small></div>
-          <span class="badge">{sourceLabel[item.source]}</span>
-          <a class="record-link" href={route.href("id", item.clientId)} onclick={(event) => route.follow(event, "id", item.clientId)} aria-label={'View ' + item.name}>View</a>
-        </li>
-      {/each}
-    </ul>
+    <RecordList label="Applications" detailLabel="client ID" code {route} bind:filter rows={applications.map((item) => ({
+      id: item.clientId, name: item.name, detail: item.clientId, source: sourceLabel[item.source],
+    }))} />
   </AsyncPanel>
 {/if}
 

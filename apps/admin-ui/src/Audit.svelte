@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import PageHeader from "./PageHeader.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import { errorMessage, formatDate, type AdminRequest, type AuditEvent, type Page } from "./api";
 
@@ -45,10 +46,10 @@
     <a href="#audit">View audit log</a>
   </div>
 {:else}
-  <p>Review changes to identities, applications, resources, and credentials.</p>
+  <PageHeader title="Audit" />
 {/if}
 <AsyncPanel {loading} {error} retry={() => load()}>
-  {#if events.length === 0}<p class="empty">No activity recorded.</p>{/if}
+  {#if events.length === 0}<p class="empty">No activity yet.</p>{/if}
   <ol class="records audit">
     {#each events as event (event.id)}
       <li>

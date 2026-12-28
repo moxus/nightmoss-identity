@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { sectionNavigation } from "./navigation";
-  import { onMount, tick } from "svelte";
-  import { allPages, errorMessage, segment, statusLabel, type AdminRequest, type Client, type IssuedClient, type Page, type Resource, type User } from "./api";
+  import { focusHeading, sectionNavigation } from "./navigation";
+  import { onMount } from "svelte";
+  import { allPages, segment, type AdminRequest, type Client, type IssuedClient, type Page, type Resource, type User } from "./api";
+  import PageHeader from "./PageHeader.svelte";
+  import RecordList from "./RecordList.svelte";
+  import StatusBadge from "./StatusBadge.svelte";
+  import Confirm from "./Confirm.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
 
@@ -27,12 +31,7 @@
   let saveError: unknown = $state();
   let notice = $state("");
   let issue: IssuedClient | undefined = $state();
-  let heading: HTMLHeadingElement | undefined = $state();
-
-  async function focusHeading() {
-    await tick();
-    heading?.focus();
-  }
+  let filter = $state("");
 
   async function load() {
     loading = true;
@@ -112,7 +111,7 @@
         editor = undefined;
         route.replace("id", account.id);
         open(account);
-        notice = "Service account created.";
+        notice = "Service account added.";
       } else if (selected && resource && scopes.length > 0) {
         const clientName = name.trim();
         const issued = await api<IssuedClient>(`service-accounts/${segment(selected.id)}/clients`, {
@@ -123,7 +122,7 @@
         clients = [...clients, { clientName, clientId: issue.clientId, resource: issue.resource, scopes: issue.scopes }];
         editor = undefined;
         route.replace("id", selected.id);
-        notice = "Client created.";
+        notice = "Client added.";
       }
     } catch (reason) {
       if (location.href === origin) saveError = reason;
@@ -196,27 +195,34 @@
 
 <svelte:window onhashchange={restore} />
 
+{#snippet listActions()}
+  <button class="primary" onclick={() => route.go("new")} disabled={loading || !!error}>Add service account</button>
+{/snippet}
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {(editor || action) && selected ? selected.displayName : "Service accounts"}</button>
-  <h1 tabindex="-1" bind:this={heading}>{editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate client secret" : "Revoke client") : selected?.displayName}</h1>
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
+  {@const nested = editor || action}
+  <PageHeader
+    title={editor === "account" ? "Add service account" : editor === "client" ? "Add client" : action ? (action.type === "rotate" ? "Rotate secret" : "Revoke client") : selected?.displayName ?? ""}
+    back={{ label: nested && selected ? selected.displayName : "Service accounts", go: back, disabled: saving }}
+    {notice}
+    error={saveError}
+  />
   {#if editor === "account"}
     <form class="editor narrow" onsubmit={save}>
       <label>Display name <input bind:value={name} required maxlength="100" /></label>
       <div class="actions">
-        <button class="primary" type="submit" disabled={saving}>Create service account</button>
+        <button class="primary" type="submit" disabled={saving}>Add service account</button>
         <button type="button" onclick={back} disabled={saving}>Cancel</button>
       </div>
     </form>
   {:else if editor === "client"}
     <AsyncPanel loading={loadingResources} error={resourceError} retry={loadResources}>
       {#if resources.length === 0}
-        <p class="empty">Allow service-account scopes on a <a href="#resources">protected resource</a> before creating a client.</p>
+        <p class="empty">Allow service-account scopes on a <a href="#resources">resource</a> before adding a client.</p>
       {:else}
         <form class="editor narrow" onsubmit={save}>
-          <label>Client name <input bind:value={name} required maxlength="200" /></label>
-          <label>Protected resource
+          <label>Name <input bind:value={name} required maxlength="200" /></label>
+          <label>Resource
             <select required bind:value={resourceName} onchange={() => { scopes = []; }}>
               <option value="" disabled>Select a resource</option>
               {#each resources as item (item.name)}<option value={item.name}>{item.name}</option>{/each}
@@ -231,7 +237,7 @@
             </fieldset>
           {/if}
           <div class="actions">
-            <button class="primary" type="submit" disabled={saving || scopes.length === 0 || scopes.length > 32}>Create client</button>
+            <button class="primary" type="submit" disabled={saving || scopes.length === 0 || scopes.length > 32}>Add client</button>
             <button type="button" onclick={back} disabled={saving}>Cancel</button>
           </div>
           {#if scopes.length > 32}<p role="alert">Select up to 32 scopes.</p>{/if}
@@ -239,24 +245,21 @@
       {/if}
     </AsyncPanel>
   {:else if action}
-    <div class="notice">
-      <p>{action.type === "rotate" ? "The current secret will stop working for" : "This client will no longer be able to obtain new tokens"} <strong>{action.client.clientName}</strong>.</p>
-      <div class="actions">
-        <button class="primary" onclick={changeClient} disabled={saving}>{action.type === "rotate" ? "Rotate secret" : "Revoke client"}</button>
-        <button onclick={back} disabled={saving}>Cancel</button>
-      </div>
-    </div>
+    <Confirm label={action.type === "rotate" ? "Rotate secret" : "Revoke client"} {saving} confirm={changeClient} cancel={back}>
+      {#if action.type === "rotate"}The current secret of <strong>{action.client.clientName}</strong> will stop working.
+      {:else}<strong>{action.client.clientName}</strong> will no longer be able to obtain new tokens.{/if}
+    </Confirm>
   {:else if selected}
     <dl class="details">
       <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
-      <dt>Status</dt><dd>{statusLabel[selected.status]}</dd>
+      <dt>Status</dt><dd><StatusBadge status={selected.status} /></dd>
     </dl>
     <div class="section-heading">
-      <h3>OAuth clients</h3>
+      <h2>OAuth clients</h2>
       <button class="primary" onclick={() => selected && route.go("id", selected.id, "new-client")} disabled={loadingClients || !!clientError || selected.status !== "active"}>Add client</button>
     </div>
     <AsyncPanel loading={loadingClients} error={clientError} retry={() => selected && loadClients(selected)}>
-      {#if clients.length === 0}<p class="empty">No clients for this service account yet.</p>{/if}
+      {#if clients.length === 0}<p class="empty">No clients yet.</p>{/if}
       <ul class="records">
         {#each clients as client (client.clientId)}
           <li>
@@ -276,22 +279,11 @@
     </AsyncPanel>
   {/if}
 {:else}
-  <p>Manage machine identities for unattended jobs and integrations.</p>
-  <div class="section-heading">
-    <h2 tabindex="-1" bind:this={heading}>Accounts</h2>
-    <button class="primary" onclick={() => route.go("new")} disabled={loading}>Add service account</button>
-  </div>
+  <PageHeader title="Service accounts" actions={listActions} />
   <AsyncPanel {loading} {error} retry={load}>
-    {#if accounts.length === 0}<p class="empty">No service accounts yet.</p>{/if}
-    <ul class="records">
-      {#each accounts as account (account.id)}
-        <li>
-          <div class="record-content"><strong>{account.displayName}</strong><small><code>{account.id}</code></small></div>
-          <span class="badge" class:disabled={account.status === "disabled"}>{statusLabel[account.status]}</span>
-          <a class="record-link" href={route.href("id", account.id)} onclick={(event) => route.follow(event, "id", account.id)} aria-label={'View ' + account.displayName}>View</a>
-        </li>
-      {/each}
-    </ul>
+    <RecordList label="Service accounts" detailLabel="ID" code {route} bind:filter rows={accounts.map((account) => ({
+      id: account.id, name: account.displayName, detail: account.id, status: account.status,
+    }))} />
   </AsyncPanel>
 {/if}
 

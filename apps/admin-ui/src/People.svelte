@@ -1,8 +1,12 @@
 <script lang="ts">
-  import { sectionNavigation } from "./navigation";
-  import { onMount, tick } from "svelte";
-  import { allPages, errorMessage, formatDate, segment, statusLabel, type AdminRequest, type IssuedCredential, type User } from "./api";
+  import { focusHeading, sectionNavigation } from "./navigation";
+  import { onMount } from "svelte";
+  import { allPages, formatDate, segment, type AdminRequest, type IssuedCredential, type User } from "./api";
   import ResourceAccess from "./ResourceAccess.svelte";
+  import PageHeader from "./PageHeader.svelte";
+  import RecordList from "./RecordList.svelte";
+  import StatusBadge from "./StatusBadge.svelte";
+  import Confirm from "./Confirm.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Secret from "./Secret.svelte";
 
@@ -14,6 +18,7 @@
   let selected: User | undefined = $state();
   let editor: "add" | "edit" | undefined = $state();
   let transition: "disable" | "reenable" | "recovery" | undefined = $state();
+  let removing: string | undefined = $state();
   let displayName = $state("");
   let login = $state("");
   let filter = $state("");
@@ -21,9 +26,6 @@
   let saving = $state(false);
   let saveError: unknown = $state();
   let notice = $state("");
-  let detailHeading: HTMLHeadingElement | undefined = $state();
-  let listHeading: HTMLHeadingElement | undefined = $state();
-  const matches = $derived(users.filter((user) => `${user.displayName} ${user.login}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const verbs = { disable: "Disable account", reenable: "Enable account", recovery: "Issue recovery credential" };
   const outcomes = { disable: "Account disabled.", reenable: "Account enabled.", recovery: "Recovery credential issued." };
 
@@ -40,11 +42,6 @@
     }
   }
 
-  async function focusDetail() {
-    await tick();
-    detailHeading?.focus();
-  }
-
   function edit(user?: User) {
     notice = "";
     saveError = undefined;
@@ -52,12 +49,20 @@
     editor = user ? "edit" : "add";
     displayName = user?.displayName ?? "";
     login = user?.login ?? "";
-    void focusDetail();
+    void focusHeading();
   }
 
   function back() {
-    if ((editor || transition) && selected) route.up("id", selected.id);
+    if ((editor || transition || removing) && selected) route.up("id", selected.id);
     else route.up();
+  }
+
+  function closeRemoval(message = "") {
+    if (!selected) return;
+    removing = undefined;
+    route.replace("id", selected.id);
+    notice = message;
+    void focusHeading();
   }
 
   function upsert(user: User) {
@@ -88,7 +93,7 @@
       }
       editor = undefined;
       if (selected) route.replace("id", selected.id);
-      if (!issue) await focusDetail();
+      if (!issue) await focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
     } finally {
@@ -117,7 +122,7 @@
       transition = undefined;
       route.replace("id", selected.id);
       notice = outcomes[operation];
-      if (!issue) await focusDetail();
+      if (!issue) await focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
     } finally {
@@ -133,6 +138,7 @@
     saveError = undefined;
     editor = undefined;
     transition = undefined;
+    removing = undefined;
     issue = undefined;
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected) {
@@ -142,11 +148,12 @@
         if (path[2] === "reenable" && selected.status === "disabled") transition = "reenable";
         if (path[2] === "recovery" && selected.status === "active") transition = "recovery";
       }
-      if (path.length !== 2 && !transition) route.replace("id", selected.id);
-      void focusDetail();
+      if (path.length === 4 && path[2] === "remove-access") removing = path[3];
+      if (path.length !== 2 && !transition && !removing) route.replace("id", selected.id);
+      void focusHeading();
     } else {
       if (path.length) route.replace();
-      void tick().then(() => listHeading?.focus());
+      void focusHeading();
     }
   }
 
@@ -155,81 +162,71 @@
 
 <svelte:window onhashchange={restore} />
 
+{#snippet detailActions()}
+  <button onclick={() => selected && route.go("id", selected.id, "edit")}>Edit person</button>
+  {#if selected && selected.id !== currentUserId}
+    {#if selected.status === "active"}
+      <button onclick={() => selected && route.go("id", selected.id, "recovery")}>Issue recovery credential…</button>
+    {/if}
+    {#if selected.status === "disabled"}
+      <button onclick={() => selected && route.go("id", selected.id, "reenable")}>Enable account…</button>
+    {:else}
+      <button onclick={() => selected && route.go("id", selected.id, "disable")}>Disable account…</button>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet listActions()}
+  <button class="primary" onclick={() => route.go("new")} disabled={loading || !!error}>Add person</button>
+{/snippet}
+
 {#if editor || selected}
-  <button class="back" onclick={back} disabled={saving}>← {(editor || transition) && selected ? selected.displayName : "People"}</button>
-  <h1 tabindex="-1" bind:this={detailHeading}>{editor === "add" ? "Add person" : editor === "edit" ? "Edit person" : selected?.displayName}</h1>
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
+  {@const nested = editor || transition || removing}
+  <PageHeader
+    title={editor === "add" ? "Add person" : editor === "edit" ? "Edit person" : transition ? verbs[transition] : removing ? "Remove access" : selected?.displayName ?? ""}
+    back={{ label: nested && selected ? selected.displayName : "People", go: back, disabled: saving }}
+    {notice}
+    error={saveError}
+    actions={nested ? undefined : detailActions}
+  />
   {#if editor}
     <form class="editor narrow" onsubmit={save}>
       <label>Display name <input bind:value={displayName} required maxlength="100" /></label>
       <label>Login <input bind:value={login} required minlength="3" maxlength="254" autocomplete="off" /></label>
       <div class="actions">
-        <button type="submit" class="primary" disabled={saving}>{editor === "edit" ? "Save changes" : "Create account"}</button>
+        <button type="submit" class="primary" disabled={saving}>{editor === "edit" ? "Save changes" : "Add person"}</button>
         <button type="button" onclick={back} disabled={saving}>Cancel</button>
       </div>
     </form>
+  {:else if selected && transition}
+    <Confirm label={verbs[transition]} {saving} confirm={applyTransition} cancel={back}>
+      {#if transition === "disable"}<strong>{selected.displayName}</strong> will lose the ability to sign in.
+      {:else if transition === "recovery"}This issues a new one-time password recovery credential for <strong>{selected.displayName}</strong>.
+      {:else}<strong>{selected.displayName}</strong> will be able to sign in again.{/if}
+    </Confirm>
   {:else if selected}
-    <dl class="details">
-      <dt>Login</dt><dd>{selected.login}</dd>
-      <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
-      <dt>Status</dt><dd><span class="badge" class:disabled={selected.status === "disabled"}>{statusLabel[selected.status]}</span></dd>
-    </dl>
-    {#key selected.id}<ResourceAccess {api} target={{ person: selected.id }} />{/key}
-    {#if transition}
-      <div class="notice">
-        <p>{transition === "disable" ? "This person will lose the ability to sign in." : transition === "recovery" ? "This issues a new one-time password recovery credential." : "This person will be able to sign in again."}</p>
-        <div class="actions">
-          <button class="primary" onclick={applyTransition} disabled={saving}>{verbs[transition]}</button>
-          <button onclick={back} disabled={saving}>Cancel</button>
-        </div>
-      </div>
-    {:else}
-      <div class="actions">
-        <button onclick={() => selected && route.go("id", selected.id, "edit")}>Edit person</button>
-        {#if selected.id !== currentUserId}
-          {#if selected.status === "disabled"}
-            <button onclick={() => selected && route.go("id", selected.id, "reenable")}>Enable account…</button>
-          {:else}
-            <button onclick={() => selected && route.go("id", selected.id, "disable")}>Disable account…</button>
-          {/if}
-          {#if selected.status === "active"}
-            <button onclick={() => selected && route.go("id", selected.id, "recovery")}>Issue recovery credential…</button>
-          {/if}
-        {/if}
-      </div>
+    {#if !removing}
+      <dl class="details">
+        <dt>Login</dt><dd>{selected.login}</dd>
+        <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
+        <dt>Status</dt><dd><StatusBadge status={selected.status} /></dd>
+      </dl>
     {/if}
+    {#key `${selected.id}/${removing}`}
+      <ResourceAccess {api} target={{ person: selected.id }} {removing} remove={(name) => selected && route.go("id", selected.id, "remove-access", name)} cancel={back} close={closeRemoval} clearNotice={() => { notice = ""; }} />
+    {/key}
   {/if}
 {:else}
-  <div class="section-heading people-heading">
-    <h1 tabindex="-1" bind:this={listHeading}>People</h1>
-    <button class="primary" onclick={() => route.go("new")}>Add person</button>
-  </div>
+  <PageHeader title="People" actions={listActions} />
   <AsyncPanel {loading} {error} retry={load}>
-    {#if users.length > 0}
-      <label class="people-search"><span class="sr-only">Find a person</span><input type="search" placeholder="Find by name or login" bind:value={filter} /></label>
-    {/if}
-    {#if matches.length === 0}
-      <p class="empty">{filter ? "No people match this search." : "No people in the directory."}</p>
-    {:else}
-      <table class="people-table" aria-label="People">
-        <thead><tr><th scope="col">Name / login</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody>
-          {#each matches as user (user.id)}
-            <tr>
-              <td><strong>{user.displayName}{user.id === currentUserId ? " (you)" : ""}</strong><small>{user.login}</small></td>
-              <td><span class="badge" class:disabled={user.status === "disabled"}>{statusLabel[user.status]}</span></td>
-              <td><a class="record-link" href={route.href("id", user.id)} onclick={(event) => route.follow(event, "id", user.id)} aria-label={'View ' + user.displayName}>View</a></td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    {/if}
+    <RecordList label="People" detailLabel="login" {route} bind:filter rows={users.map((user) => ({
+      id: user.id, name: user.displayName + (user.id === currentUserId ? " (you)" : ""), detail: user.login, status: user.status,
+    }))} />
   </AsyncPanel>
 {/if}
 
 {#if issue}
-  <Secret title={issue.purpose === "setup" ? "Account setup credential" : "Password recovery credential"} value={issue.credential} label="One-time credential" dismiss={() => { issue = undefined; void focusDetail(); }}>
+  <Secret title={issue.purpose === "setup" ? "Account setup credential" : "Password recovery credential"} value={issue.credential} label="One-time credential" dismiss={() => { issue = undefined; void focusHeading(); }}>
     <p>Share the credential securely with {issue.user.displayName} and send them to <a href="../setup" target="_blank" rel="noreferrer">the account setup page</a>. It expires {formatDate(issue.expiresAt)}.</p>
   </Secret>
 {/if}
