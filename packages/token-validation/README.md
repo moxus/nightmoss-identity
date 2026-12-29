@@ -25,4 +25,6 @@ Configure exactly one key source:
 - `jwks` creates a production remote JWKS resolver with bounded request timeout, cooldown, and in-memory cache lifetime;
 - `keyResolver` injects a JOSE-compatible resolver for tests, pinned offline keys, or a future KMS adapter.
 
+A key source that cannot be reached or answers with something other than a key set raises `KeySourceUnavailableError`, which is not a `TokenValidationError`. Answer it with 503: the token may well be valid. Its `cause` is the failure of the key source, for logs only.
+
 Validation errors expose only a stable category and generic message. They retain neither the compact token nor JOSE diagnostics. `issuedAt` and `expiresAt` remain OAuth NumericDate seconds. The returned principal and scope list are frozen.

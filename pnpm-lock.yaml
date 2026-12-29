@@ -38,6 +38,9 @@ importers:
 
   apps/mcp-gateway:
     dependencies:
+      '@nightmoss-identity/http-kit':
+        specifier: workspace:*
+        version: link:../../packages/http-kit
       '@nightmoss-identity/token-validation':
         specifier: workspace:*
         version: link:../../packages/token-validation

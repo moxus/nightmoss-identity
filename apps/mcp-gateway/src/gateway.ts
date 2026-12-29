@@ -8,7 +8,9 @@ import {
   type ServerResponse,
 } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { errorLogFields } from "@nightmoss-identity/http-kit/error-log";
 import {
+  KeySourceUnavailableError,
   TokenValidationError,
   requireScopes,
   type AccessTokenPrincipal,
@@ -16,6 +18,20 @@ import {
 } from "@nightmoss-identity/token-validation";
 import type { GatewayConfiguration } from "./config.js";
 import { RequestLimiter, SessionOwners } from "./sessions.js";
+
+export type FailureReason =
+  | "internal_error"
+  | "session_refused"
+  | "signing_keys_unavailable"
+  | "upstream_failed"
+  | "upstream_refused_credential"
+  | "upstream_timeout";
+
+interface RequestFailure {
+  readonly reason: FailureReason;
+  /** The error and what caused it, without messages. */
+  readonly causes?: readonly ReturnType<typeof errorLogFields>["err"][];
+}
 
 export interface AccessLogEntry {
   readonly event: "mcp.request";
@@ -26,6 +42,8 @@ export interface AccessLogEntry {
   readonly clientId?: string;
   /** The client went away before the response was complete. */
   readonly aborted?: true;
+  /** Why the gateway answered with a 5xx status of its own. */
+  readonly failure?: RequestFailure;
 }
 
 export interface GatewayOptions {
@@ -115,6 +133,20 @@ function answer(
   if (!request.destroyed) request.resume();
 }
 
+const MAXIMUM_CAUSES = 5;
+
+function requestFailure(reason: FailureReason, error?: unknown): RequestFailure {
+  if (error === undefined) return { reason };
+  const causes = [];
+  for (
+    let cause: unknown = error;
+    cause !== undefined && causes.length < MAXIMUM_CAUSES;
+    cause = cause instanceof Error ? cause.cause : undefined
+  )
+    causes.push(errorLogFields(cause).err);
+  return { reason, causes };
+}
+
 function rpcError(message: string): object {
   return { jsonrpc: "2.0", id: null, error: { code: -32_000, message } };
 }
@@ -154,6 +186,9 @@ export function createGateway(options: GatewayOptions): Server {
   const send =
     configuration.upstream.protocol === "https:" ? httpsRequest : httpRequest;
 
+  // Read once the response is closed, when the request is logged.
+  const failures = new WeakMap<ServerResponse, RequestFailure>();
+
   const challenge = (error?: string): OutgoingHttpHeaders => ({
     "www-authenticate": `Bearer ${[
       ...(error === undefined ? [] : [`error="${error}"`]),
@@ -173,6 +208,17 @@ export function createGateway(options: GatewayOptions): Server {
       requireScopes(principal, configuration.scopes);
       return principal;
     } catch (error) {
+      if (error instanceof KeySourceUnavailableError) {
+        failures.set(response, requestFailure("signing_keys_unavailable", error));
+        answer(
+          request,
+          response,
+          503,
+          { error: "temporarily_unavailable" },
+          { "retry-after": "10" },
+        );
+        return undefined;
+      }
       if (!(error instanceof TokenValidationError)) throw error;
       if (error.code === "insufficient_scope")
         answer(
@@ -226,8 +272,14 @@ export function createGateway(options: GatewayOptions): Server {
         upstream.destroy();
         resolve();
       };
-      const unavailable = (status = 502): void =>
+      const unavailable = (
+        status: number,
+        reason: FailureReason,
+        error?: Error,
+      ): void => {
+        if (!failed) failures.set(response, requestFailure(reason, error));
         fail(status, rpcError("The MCP server is unavailable"));
+      };
       // The token is checked when a request starts. A stream must not outlive
       // it: the client reconnects with a new token, if it still gets one.
       const expiry = setTimeout(
@@ -237,8 +289,12 @@ export function createGateway(options: GatewayOptions): Server {
           MAXIMUM_TIMER_MS,
         ),
       );
-      upstream.setTimeout(upstreamIdleTimeoutMs, () => unavailable(504));
-      upstream.on("error", () => unavailable());
+      upstream.setTimeout(upstreamIdleTimeoutMs, () =>
+        unavailable(504, "upstream_timeout"),
+      );
+      upstream.on("error", (error) =>
+        unavailable(502, "upstream_failed", error),
+      );
       // Closing the response is how MCP clients cancel a request.
       response.on("close", () => {
         clearTimeout(expiry);
@@ -249,13 +305,14 @@ export function createGateway(options: GatewayOptions): Server {
         const status = incoming.statusCode ?? 502;
         // The gateway's own credential was refused. Passing this on would send
         // the client into a pointless new sign-in.
-        if (status === 401 || status === 403) return unavailable();
+        if (status === 401 || status === 403)
+          return unavailable(502, "upstream_refused_credential");
         const opened = incoming.headers[SESSION_HEADER];
         if (
           typeof opened === "string" &&
           !sessions.claim(opened, owner, principal.subject)
         )
-          return unavailable(503);
+          return unavailable(503, "session_refused");
         if (
           session !== undefined &&
           (status === 404 || (request.method === "DELETE" && status < 300))
@@ -294,7 +351,8 @@ export function createGateway(options: GatewayOptions): Server {
 
     const started = performance.now();
     let principal: AccessTokenPrincipal | undefined;
-    response.on("close", () =>
+    response.on("close", () => {
+      const failure = failures.get(response);
       log({
         event: "mcp.request",
         method: request.method ?? "",
@@ -304,8 +362,9 @@ export function createGateway(options: GatewayOptions): Server {
           ? {}
           : { subject: principal.subject, clientId: principal.clientId }),
         ...(response.writableFinished ? {} : { aborted: true }),
-      }),
-    );
+        ...(failure === undefined ? {} : { failure }),
+      });
+    });
     principal = await authenticate(request, response);
     if (principal === undefined) return;
     if (!METHODS.has(request.method ?? "")) {
@@ -353,9 +412,12 @@ export function createGateway(options: GatewayOptions): Server {
   };
 
   const server = createServer((request, response) => {
-    handle(request, response).catch(() =>
-      answer(request, response, 500, { error: "internal_error" }),
-    );
+    handle(request, response).catch((error: unknown) => {
+      // A broken upload is the client going away, not a failure in here.
+      if (request.errored === null)
+        failures.set(response, requestFailure("internal_error", error));
+      answer(request, response, 500, { error: "internal_error" });
+    });
   });
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;

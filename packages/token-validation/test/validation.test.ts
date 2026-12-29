@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import test, { before } from "node:test";
-import { generateKeyPair, SignJWT, type JWTPayload } from "jose";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
+  createLocalJWKSet,
+  exportJWK,
+  generateKeyPair,
+  SignJWT,
+  type JWTPayload,
+} from "jose";
+import {
+  KeySourceUnavailableError,
   TokenValidationError,
   createAccessTokenValidator,
   extractBearerToken,
@@ -299,6 +309,63 @@ test("strictly parses bearer authorization without echoing token material", asyn
   );
   assert.equal(error.message.includes(secret), false);
   assert.equal(error.cause, undefined);
+});
+
+test("tells an unavailable key server from an invalid token", async () => {
+  const jwk = { ...(await exportJWK(publicKey)), kid: "key-1", alg: "RS256" };
+  let reply = { status: 503, body: "maintenance" };
+  const server = createServer((_request, response) => {
+    response.writeHead(reply.status).end(reply.body);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const uri = `http://127.0.0.1:${(server.address() as AddressInfo).port}/jwks`;
+  const validator = () =>
+    createAccessTokenValidator({
+      issuer: "https://identity.example.test",
+      audiences: ["app-management"],
+      algorithms: ["RS256"],
+      jwks: { uri, allowInsecureHttp: true },
+      clock: { now: () => NOW },
+    });
+  const unavailable = async (token: string): Promise<void> => {
+    await assert.rejects(
+      validator().validate(token),
+      (error: unknown) =>
+        error instanceof KeySourceUnavailableError &&
+        !(error instanceof TokenValidationError) &&
+        error.cause instanceof Error &&
+        !error.message.includes(token),
+    );
+  };
+  const token = await sign();
+  try {
+    await unavailable(token);
+    reply = { status: 200, body: "<html>" };
+    await unavailable(token);
+    reply = { status: 200, body: '{"keys":"none"}' };
+    await unavailable(token);
+    reply = { status: 200, body: JSON.stringify({ keys: [jwk] }) };
+    assert.equal((await validator().validate(token)).subject, "usr_123");
+    await expectCode(
+      validator().validate(await sign({ key: otherPrivateKey })),
+      "invalid_access_token",
+    );
+    // The key server answered, but does not know the key the token names.
+    reply = { status: 200, body: '{"keys":[]}' };
+    await expectCode(validator().validate(token), "invalid_access_token");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+  await unavailable(token);
+});
+
+test("an unknown key in a local key set stays an invalid token", async () => {
+  const validator = createAccessTokenValidator(
+    configuration({ keyResolver: createLocalJWKSet({ keys: [] }) }),
+  );
+  await expectCode(validator.validate(await sign()), "invalid_access_token");
 });
 
 test("provides exact-audience and required-scope authorization helpers", () => {

@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./error-log": {
+      "types": "./dist/error-log.d.ts",
+      "import": "./dist/error-log.js"
+    },
     "./identity-page": {
       "types": "./dist/identity-page.d.ts",
       "import": "./dist/identity-page.js"

@@ -24,7 +24,11 @@ The gateway
 - limits body size (2 MiB), requests per minute and requests in flight (16) per
   account and client. All clients of an account together get four times that;
 - logs account, client, method, status and duration as JSON, never tokens or
-  content.
+  content. If the gateway itself answers with a 5xx status, `failure` names the
+  reason and the type, code and stack of the errors behind it, without their
+  messages;
+- answers 503 while the signing keys cannot be loaded from the identity
+  provider. Clients retry instead of asking for a new sign-in.
 
 It serves only the MCP endpoint and its metadata; every other path is a 404.
 Sessions are kept in memory: run one instance. After a restart clients

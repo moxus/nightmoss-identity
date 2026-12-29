@@ -34,6 +34,18 @@ export class TokenValidationError extends Error {
   }
 }
 
+/**
+ * The signing keys could not be loaded, so nothing is known about the token.
+ * Answer 503, not 401: a new sign-in does not help. `cause` holds the failure
+ * of the key source and is meant for logs.
+ */
+export class KeySourceUnavailableError extends Error {
+  public constructor(options: ErrorOptions) {
+    super("The token signing keys are unavailable", options);
+    this.name = "KeySourceUnavailableError";
+  }
+}
+
 const SCOPE_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]+$/u;
 
 function validateExpectedScope(scope: string): void {

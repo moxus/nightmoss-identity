@@ -1,5 +1,10 @@
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
-import { TokenValidationError } from "./principal.js";
+import {
+  createRemoteJWKSet,
+  errors,
+  jwtVerify,
+  type JWTVerifyGetKey,
+} from "jose";
+import { KeySourceUnavailableError, TokenValidationError } from "./principal.js";
 import type {
   AccessTokenPrincipal,
   TokenValidationErrorCode,
@@ -189,9 +194,10 @@ function normalize(
     audiences,
     algorithms,
     acceptedTypes: new Set(acceptedTypes),
-    keyResolver:
+    keyResolver: reportingUnavailability(
       configuration.keyResolver ??
-      remoteResolver(configuration.jwks as RemoteJwksConfiguration),
+        remoteResolver(configuration.jwks as RemoteJwksConfiguration),
+    ),
     ...(configuration.clock === undefined
       ? {}
       : { clock: configuration.clock }),
@@ -252,6 +258,25 @@ function scopes(value: unknown): readonly string[] {
   )
     throw invalid();
   return Object.freeze(items);
+}
+
+/** Separates failures of the key source from tokens that name no usable key. */
+function reportingUnavailability(
+  resolver: AccessTokenKeyResolver,
+): AccessTokenKeyResolver {
+  return async (protectedHeader, token) => {
+    try {
+      return await resolver(protectedHeader, token);
+    } catch (error) {
+      if (
+        error instanceof errors.JWKSNoMatchingKey ||
+        error instanceof errors.JWKSMultipleMatchingKeys ||
+        error instanceof errors.JOSENotSupported
+      )
+        throw error;
+      throw new KeySourceUnavailableError({ cause: error });
+    }
+  };
 }
 
 function principalFromClaims(
@@ -337,7 +362,11 @@ export function createAccessTokenValidator(
         currentDate,
       );
     } catch (error) {
-      if (error instanceof TokenValidationError) throw error;
+      if (
+        error instanceof TokenValidationError ||
+        error instanceof KeySourceUnavailableError
+      )
+        throw error;
       // JOSE diagnostics and the untrusted compact token are intentionally not retained.
       throw invalid();
     }

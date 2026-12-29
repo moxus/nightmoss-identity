@@ -8,9 +8,13 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
-import { createAccessTokenValidator } from "@nightmoss-identity/token-validation";
+import {
+  KeySourceUnavailableError,
+  createAccessTokenValidator,
+  type AccessTokenValidator,
+} from "@nightmoss-identity/token-validation";
 import { SignJWT, generateKeyPair, type CryptoKey } from "jose";
-import { loadConfiguration } from "../src/config.js";
+import { loadConfiguration, type GatewayConfiguration } from "../src/config.js";
 import { createGateway, type AccessLogEntry } from "../src/gateway.js";
 
 const ISSUER = "https://id.example.com";
@@ -29,6 +33,7 @@ let key: CryptoKey;
 let foreignKey: CryptoKey;
 let upstream: Server;
 let gateway: Server;
+let configuration: GatewayConfiguration;
 let base: string;
 let clock = Date.now();
 const seen: Seen[] = [];
@@ -89,18 +94,19 @@ before(async () => {
     });
   });
   const upstreamBase = await listen(upstream);
+  configuration = loadConfiguration(
+    {
+      MCP_GATEWAY_RESOURCE: RESOURCE,
+      MCP_GATEWAY_ISSUER: ISSUER,
+      MCP_GATEWAY_SCOPES: "browser:use",
+      MCP_GATEWAY_UPSTREAM_URL: `${upstreamBase}/mcp`,
+      MCP_GATEWAY_UPSTREAM_TOKEN_FILE: "/token",
+      MCP_GATEWAY_REQUESTS_PER_MINUTE: "20",
+    },
+    () => "internal-token\n",
+  );
   gateway = createGateway({
-    configuration: loadConfiguration(
-      {
-        MCP_GATEWAY_RESOURCE: RESOURCE,
-        MCP_GATEWAY_ISSUER: ISSUER,
-        MCP_GATEWAY_SCOPES: "browser:use",
-        MCP_GATEWAY_UPSTREAM_URL: `${upstreamBase}/mcp`,
-        MCP_GATEWAY_UPSTREAM_TOKEN_FILE: "/token",
-        MCP_GATEWAY_REQUESTS_PER_MINUTE: "20",
-      },
-      () => "internal-token\n",
-    ),
+    configuration,
     validator: createAccessTokenValidator({
       issuer: ISSUER,
       audiences: [RESOURCE],
@@ -395,4 +401,109 @@ test("logs who and what happened, but no secrets or content", async () => {
   const text = JSON.stringify(logs);
   for (const secret of [bearer, "internal-token", "content"])
     assert.ok(!text.includes(secret));
+});
+
+const nextLog = async (): Promise<AccessLogEntry> => {
+  while (logs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  return logs.shift() as AccessLogEntry;
+};
+
+/** Sends one request through a gateway whose token validation always fails. */
+const postWithFailingValidator = async (error: Error): Promise<Response> => {
+  const validateBearer: AccessTokenValidator["validateBearer"] = async () => {
+    throw error;
+  };
+  const failing = createGateway({
+    configuration,
+    validator: { validate: validateBearer, validateBearer },
+    log: (entry) => logs.push(entry),
+  });
+  try {
+    return await fetch(`${await listen(failing)}/mcp`, { method: "POST", body: "{}" });
+  } finally {
+    failing.closeAllConnections();
+    failing.close();
+  }
+};
+
+test("answers 503 without a challenge when the signing keys cannot be loaded", async () => {
+  const refused = Object.assign(new Error("connect https://id.example.com/jwks"), {
+    code: "ECONNREFUSED",
+  });
+  const response = await postWithFailingValidator(
+    new KeySourceUnavailableError({ cause: new TypeError("fetch failed", { cause: refused }) }),
+  );
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("www-authenticate"), null);
+  assert.equal(response.headers.get("retry-after"), "10");
+  const entry = await nextLog();
+  assert.equal(entry.status, 503);
+  assert.equal(entry.failure?.reason, "signing_keys_unavailable");
+  assert.deepEqual(
+    entry.failure?.causes?.map(({ type, code }) => [type, code]),
+    [
+      ["KeySourceUnavailableError", undefined],
+      ["TypeError", undefined],
+      ["Error", "ECONNREFUSED"],
+    ],
+  );
+  assert.ok(!JSON.stringify(entry).includes("id.example.com"));
+});
+
+test("logs where an internal error happened, but not its message", async () => {
+  const response = await postWithFailingValidator(new RangeError("secret-value"));
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "internal_error" });
+  const entry = await nextLog();
+  assert.equal(entry.status, 500);
+  assert.equal(entry.failure?.reason, "internal_error");
+  assert.match(entry.failure?.causes?.[0]?.stack ?? "", /^RangeError\n\s+at .*gateway\.test/u);
+  assert.ok(!JSON.stringify(entry).includes("secret-value"));
+});
+
+test("logs why the upstream did not answer", async () => {
+  const bearer = await token();
+  respond = (_request, response) => {
+    response.writeHead(403);
+    response.end("secret-value");
+  };
+  assert.equal((await post(bearer)).status, 502);
+  assert.equal((await nextLog()).failure?.reason, "upstream_refused_credential");
+
+  respond = (_request, response) => response.destroy();
+  assert.equal((await post(bearer)).status, 502);
+  const { failure } = await nextLog();
+  assert.equal(failure?.reason, "upstream_failed");
+  assert.equal(failure?.causes?.[0]?.code, "ECONNRESET");
+
+  respond = () => undefined;
+  assert.equal((await post(bearer)).status, 504);
+  assert.equal((await nextLog()).failure?.reason, "upstream_timeout");
+
+  respond = (_request, response) => {
+    response.setHeader("mcp-session-id", "taken");
+    response.end();
+  };
+  assert.equal((await post(bearer)).status, 200);
+  assert.equal((await nextLog()).failure, undefined);
+  assert.equal((await post(await token({ sub: "usr_2" }))).status, 503);
+  assert.equal((await nextLog()).failure?.reason, "session_refused");
+});
+
+test("does not log a failure when the client goes away", async () => {
+  const started = Promise.withResolvers<void>();
+  respond = () => started.resolve();
+  const controller = new AbortController();
+  const pending = fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${await token()}` },
+    body: "{}",
+    signal: controller.signal,
+  });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(pending);
+  const entry = await nextLog();
+  assert.equal(entry.status, 499);
+  assert.equal(entry.failure, undefined);
 });

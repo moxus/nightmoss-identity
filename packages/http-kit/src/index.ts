@@ -1,4 +1,5 @@
-export { ApiHttpError, errorLogFields, installErrorHandler, type ApiErrorCode } from "./errors.js";
+export { errorLogFields } from "./error-log.js";
+export { ApiHttpError, installErrorHandler, type ApiErrorCode } from "./errors.js";
 export { failureWindow } from "./failure-window.js";
 export {
   consumePrincipalQuota,
