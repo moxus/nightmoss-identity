@@ -8,6 +8,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      IDENTITY_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -15,6 +17,12 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # Transactions need a replica set, which a service container cannot start.
+      - name: Start MongoDB
+        run: |
+          docker run --detach --name mongodb --publish 127.0.0.1:27017:27017 mongo:8 --replSet rs0 --bind_ip_all
+          initiate='rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })'
+          timeout 60 sh -c 'until docker exec mongodb mongosh --quiet --eval "$1"; do sleep 1; done' sh "$initiate"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm check

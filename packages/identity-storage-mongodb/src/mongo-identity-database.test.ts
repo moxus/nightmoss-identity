@@ -51,7 +51,7 @@ if (uri) {
 } else {
   test(
     "MongoDB contract requires IDENTITY_TEST_MONGODB_URI",
-    { skip: true },
-    () => {},
+    { skip: !process.env.CI },
+    () => assert.fail("CI must run the contract against a real MongoDB"),
   );
 }
