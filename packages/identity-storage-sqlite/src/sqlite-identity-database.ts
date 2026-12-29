@@ -661,10 +661,16 @@ function listArtifacts(
 function parse<T>(v: string): T {
   return JSON.parse(v) as T;
 }
+// https://www.sqlite.org/rescode.html#extrc
+const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
+const SQLITE_CONSTRAINT_UNIQUE = 2067;
+
 function translate(e: unknown): Error {
+  if (!(e instanceof Error)) return new Error(String(e));
   if (e instanceof IdentityStorageError) return e;
-  const message = e instanceof Error ? e.message : String(e);
-  if (/UNIQUE|PRIMARY KEY/i.test(message))
-    return new IdentityAlreadyExistsError(undefined, { cause: e });
-  return e instanceof Error ? e : new Error(message);
+  const { errcode } = e as { errcode?: unknown };
+  return errcode === SQLITE_CONSTRAINT_UNIQUE ||
+    errcode === SQLITE_CONSTRAINT_PRIMARYKEY
+    ? new IdentityAlreadyExistsError(undefined, { cause: e })
+    : e;
 }

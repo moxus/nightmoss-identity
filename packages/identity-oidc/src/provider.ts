@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import formbody from "@fastify/formbody";
 import rateLimit from "@fastify/rate-limit";
-import { failureWindow } from "@nightmoss-identity/http-kit";
+import { errorLogFields, failureWindow } from "@nightmoss-identity/http-kit";
 import type {
   FastifyInstance,
   FastifyReply,
@@ -1238,7 +1238,7 @@ export const createIdentityOidcRuntime = (
           const clientId = (rawContext as OidcContext).oidc?.client?.clientId;
           if (clientId === undefined) return;
           keepDynamicClient(clientId).catch((error: unknown) => {
-            app.log.warn({ err: error }, "Could not renew OAuth client");
+            app.log.warn(errorLogFields(error), "Could not renew OAuth client");
           });
         });
       }

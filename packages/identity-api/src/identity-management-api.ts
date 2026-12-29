@@ -1,5 +1,5 @@
 import { identityPage } from "@nightmoss-identity/http-kit/identity-page";
-import { ApiHttpError, consumePrincipalQuota, errorLogFields, failureWindow, installHttpRequestPolicy } from "@nightmoss-identity/http-kit";
+import { ApiHttpError, consumePrincipalQuota, errorLogFields, failureWindow, installHttpRequestPolicy, RequestQuota } from "@nightmoss-identity/http-kit";
 import { IdentityStorageError, identityId, type AuditPageRequest, type UserId } from "@nightmoss-identity/identity-core";
 import {
   IdentityServiceError,
@@ -19,12 +19,6 @@ import type {
   FastifyInstance,
   FastifyRequest,
 } from "fastify";
-
-export interface RedemptionRateLimitOptions {
-  readonly maximumAttempts: number;
-  readonly windowMs: number;
-  readonly now?: () => number;
-}
 
 interface BrandingPayload {
   readonly accentColor?: string;
@@ -52,7 +46,8 @@ export interface IdentityManagementApiOptions {
   readonly accessTokens: AccessTokenValidator;
   /** Optional browser authentication, used only without an Authorization header. */
   readonly authorizeBrowserRequest?: (request: FastifyRequest) => Promise<AccessTokenPrincipal>;
-  readonly rateLimit?: Partial<RedemptionRateLimitOptions>;
+  /** Limits credential redemptions per address. */
+  readonly redemptionQuota?: RequestQuota;
   /**
    * Path prefix of the routes, normally the path of the issuer URL.
    * Defaults to `/identity`; use an empty string for an issuer at the origin.
@@ -171,43 +166,8 @@ class IdentityApiError extends Error implements ProblemError {
 /** Wrong current passwords per account within 15 minutes, as at sign-in. */
 const PASSWORD_FAILURE_LIMIT = 10;
 
-class RedemptionLimiter {
-  readonly #maximum: number;
-  readonly #windowMs: number;
-  readonly #now: () => number;
-  readonly #buckets = new Map<string, { start: number; attempts: number }>();
-
-  public constructor(options: Partial<RedemptionRateLimitOptions> = {}) {
-    this.#maximum = options.maximumAttempts ?? 10;
-    this.#windowMs = options.windowMs ?? 60_000;
-    this.#now = options.now ?? Date.now;
-    if (
-      !Number.isSafeInteger(this.#maximum) ||
-      this.#maximum < 1 ||
-      this.#maximum > 10_000 ||
-      !Number.isSafeInteger(this.#windowMs) ||
-      this.#windowMs < 1_000 ||
-      this.#windowMs > 24 * 60 * 60_000
-    )
-      throw new TypeError("Invalid Identity redemption rate limit");
-  }
-
-  public consume(key: string): void {
-    const now = this.#now();
-    const current = this.#buckets.get(key);
-    if (current === undefined || now - current.start >= this.#windowMs) {
-      this.#buckets.set(key, { start: now, attempts: 1 });
-      return;
-    }
-    if (current.attempts >= this.#maximum)
-      throw new IdentityApiError(
-        429,
-        "rate_limited",
-        "Too many credential redemption attempts",
-      );
-    current.attempts += 1;
-  }
-}
+/** Credential redemptions per address and minute. */
+const REDEMPTION_LIMIT = 10;
 
 export async function registerIdentityManagementApi(
   app: FastifyInstance,
@@ -216,7 +176,7 @@ export async function registerIdentityManagementApi(
   const base = (options.basePath ?? "/identity").replace(/\/$/u, "");
   installHttpRequestPolicy(app);
   installJsonSchema202012(app);
-  const limiter = new RedemptionLimiter(options.rateLimit);
+  const redemptions = options.redemptionQuota ?? new RequestQuota(REDEMPTION_LIMIT);
   const passwordFailures = failureWindow(PASSWORD_FAILURE_LIMIT);
   await app.register(async (scope) => {
     if (!scope.hasContentTypeParser("application/x-www-form-urlencoded")) {
@@ -253,8 +213,6 @@ export async function registerIdentityManagementApi(
       });
     });
 
-    // Setup pages use a same-origin referrer policy: under "no-referrer" Chromium
-    // posts the form with `Origin: null`, which the origin policy rejects.
     scope.get(`${base}/setup`, async (_request, reply) =>
       reply
         .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -278,7 +236,7 @@ export async function registerIdentityManagementApi(
             .send(credentialSetupPage({ error: "The passwords do not match." }));
         }
         try {
-          limiter.consume(request.ip);
+          redemptions.consume(request.ip);
           await options.users.redeemCredential({ credential, password });
           return reply
             .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -825,7 +783,7 @@ export async function registerIdentityManagementApi(
         },
       },
       async (request) => {
-        limiter.consume(request.ip);
+        redemptions.consume(request.ip);
         return options.users.redeemCredential(request.body);
       },
     );
@@ -1031,7 +989,8 @@ function expectedVersion(value: string | undefined): number {
 }
 
 function mapError(error: FastifyError | Error): ProblemError {
-  if (error instanceof IdentityApiError) return error;
+  if (error instanceof IdentityApiError || error instanceof ApiHttpError)
+    return error;
   if (error instanceof TokenValidationError)
     return new IdentityApiError(
       error.code === "insufficient_scope" ||

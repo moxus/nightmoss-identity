@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RequestQuota } from "@nightmoss-identity/http-kit";
 import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-core/testing";
 import {
   createIdentityService,
@@ -68,7 +69,7 @@ test("enforces bearer scope plus current administrator assignment and protects o
     serviceAccounts,
     accessTokens: tokens,
     allowedClientIds: ["test-client"],
-    rateLimit: { maximumAttempts: 2, windowMs: 60_000 },
+    redemptionQuota: new RequestQuota(2),
   });
 
   const unauthenticated = await app.inject({
@@ -320,3 +321,31 @@ function validator(
     },
   };
 }
+
+test("the redemption limit answers the setup form and keeps its memory bounded", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  const app = Fastify({ logger: false });
+  await registerIdentityManagementApi(app, {
+    users: createIdentityUserLifecycleService(database),
+    accessTokens: validator({}),
+    // One attempt per address, two addresses at a time.
+    redemptionQuota: new RequestQuota(1, 2),
+  });
+  const submit = (remoteAddress: string) =>
+    app.inject({
+      method: "POST",
+      url: "/identity/setup",
+      remoteAddress,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "credential=unknown&password=Aa1!xxxxxxxx&confirmation=Aa1!xxxxxxxx",
+    });
+  assert.equal((await submit("10.0.0.1")).statusCode, 400);
+  const repeated = await submit("10.0.0.1");
+  assert.equal(repeated.statusCode, 429);
+  assert.match(repeated.body, /Request limit exceeded/u);
+  assert.equal((await submit("10.0.0.2")).statusCode, 400);
+  assert.equal((await submit("10.0.0.3")).statusCode, 429);
+  await app.close();
+  await database.close();
+});

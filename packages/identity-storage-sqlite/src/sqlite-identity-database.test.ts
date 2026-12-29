@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { IdentityAlreadyExistsError } from "@nightmoss-identity/identity-core";
 import { identityDatabaseAdapterContract } from "@nightmoss-identity/identity-core/testing";
 import { SqliteIdentityDatabaseAdapter } from "./sqlite-identity-database.js";
 identityDatabaseAdapterContract("native SQLite", {
@@ -57,6 +58,30 @@ test("migrates the v1 Identity schema without replacing the database", async () 
         .get(),
     );
     migrated.close();
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("only a duplicate key counts as an existing record", async () => {
+  const root = await mkdtemp(join(tmpdir(), "identity-sqlite-errors-"));
+  const adapter = new SqliteIdentityDatabaseAdapter(join(root, "data.sqlite"));
+  const artifact = {
+    model: "Client", id: "one", payload: {}, uid: "uid",
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", version: 0,
+  };
+  try {
+    await adapter.initialize();
+    const other = new TypeError("Names must be unique");
+    await assert.rejects(
+      adapter.transaction(async () => { throw other; }),
+      (error: unknown) => error === other,
+    );
+    await adapter.reads.oauthArtifacts.insert(artifact);
+    // The primary key, then a unique index.
+    await assert.rejects(adapter.reads.oauthArtifacts.insert(artifact), IdentityAlreadyExistsError);
+    await assert.rejects(adapter.reads.oauthArtifacts.insert({ ...artifact, id: "two" }), IdentityAlreadyExistsError);
   } finally {
     await adapter.close();
     await rm(root, { recursive: true, force: true });

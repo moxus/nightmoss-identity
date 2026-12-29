@@ -35,22 +35,12 @@ export function consumePrincipalQuota(request: FastifyRequest, subject: string):
   request.server.principalQuota?.consume(subject);
 }
 
-export function installHttpRequestPolicy(
-  app: FastifyInstance,
-  allowedManagementOrigins?: ReadonlySet<string>,
-): void {
+export function installHttpRequestPolicy(app: FastifyInstance): void {
   if (app.hasDecorator("principalQuota")) return;
   app.decorate("principalQuota", new RequestQuota());
   installErrorHandler(app);
   app.addHook("onRequest", async (request, reply) => {
     reply.header("x-request-id", request.id).header("x-trace-id", request.id);
-    const origin = request.headers.origin;
-    const route = request.routeOptions.url ?? "";
-    if (origin !== undefined && allowedManagementOrigins !== undefined
-      && !["GET", "HEAD", "OPTIONS"].includes(request.method)
-      && (route.includes("/v1/") || route.endsWith("/setup"))
-      && !allowedManagementOrigins.has(origin))
-      throw new ApiHttpError("forbidden", "Origin is not permitted", 403);
     if (request.raw.rawHeaders.length > 128 * 2)
       throw new ApiHttpError("headers_too_large", "Too many headers", 431);
     const queryStart = request.url.indexOf("?");

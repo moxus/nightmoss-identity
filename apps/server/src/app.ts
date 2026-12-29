@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { errorLogFields } from "@nightmoss-identity/http-kit";
 import { registerIdentityManagementApi } from "@nightmoss-identity/identity-api";
 import { IdentityServiceError } from "@nightmoss-identity/identity-services";
 import { createAccessTokenValidator } from "@nightmoss-identity/token-validation";
@@ -70,11 +71,7 @@ export const buildServer = async (
   const identity = await initializeIdentity(
     config,
     (event) => app.log.info({ audit: event }, event.event),
-    (message, error) =>
-      app.log.warn(
-        { error: error instanceof Error ? error.message : String(error) },
-        message,
-      ),
+    (message, error) => app.log.warn(errorLogFields(error), message),
     options.fetch,
   );
   try {

@@ -112,6 +112,31 @@ test("provider endpoints answer only at their exact paths", async (t) => {
   assert.equal(resume.statusCode, 400);
 });
 
+test("a failed client renewal is logged without its message", async (t) => {
+  const artifacts = new InMemoryOidcArtifactStore();
+  artifacts.find = async () => { throw new RangeError("secret-value"); };
+  const runtime = createIdentityOidcRuntime(
+    { authenticatePassword: async () => null, findAccountById: async () => null },
+    artifacts,
+    {
+      issuer: "https://id.example.test/identity",
+      jwks: generateDevelopmentJwks(),
+      cookieKeys: ["a".repeat(48), "b".repeat(48)],
+      interactionCsrfKey: "c".repeat(48),
+      resources: [{ resource: RESOURCE, audience: "mcp", scopes: ["app:read"] }],
+    },
+  );
+  const logged = Promise.withResolvers<string>();
+  const app = Fastify({ logger: { stream: { write: logged.resolve } } });
+  t.after(() => app.close());
+  await runtime.registerHttp(app);
+  runtime.provider.emit("grant.success", { oidc: { client: { clientId: "client" } } });
+  const line = await logged.promise;
+  assert.match(line, /Could not renew OAuth client/u);
+  assert.match(line, /RangeError/u);
+  assert.doesNotMatch(line, /secret-value/u);
+});
+
 test("every endpoint that takes a client id has a budget per address", async (t) => {
   const { app } = await start(t);
   for (const path of ["/request", "/token/revocation", "/token"]) {
