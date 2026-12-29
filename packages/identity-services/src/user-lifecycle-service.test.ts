@@ -4,6 +4,7 @@ import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-co
 import { createTotpService, totpCode } from "./totp-service.js";
 import { IdentityServiceError } from "./errors.js";
 import { createIdentityService } from "./identity-service.js";
+import { createServiceAccountService } from "./service-account-service.js";
 import { createIdentityUserLifecycleService } from "./user-lifecycle-service.js";
 
 const passwordOptions = {
@@ -262,6 +263,83 @@ test("allows only one concurrent setup redemption", async () => {
   assert.equal(
     results.filter((result) => result.status === "rejected").length,
     1,
+  );
+  await database.close();
+});
+
+test("recovers a person whose account was disabled before setup was completed", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  const options = { passwordHashing: passwordOptions };
+  const authentication = createIdentityService(database, options);
+  const administrator = await authentication.bootstrapAdministrator({
+    login: "admin@example.test",
+    displayName: "Administrator",
+    password: "Correct-Horse_2026!",
+  });
+  const actorId = administrator.subject as never;
+  const lifecycle = createIdentityUserLifecycleService(database, options);
+  const issued = await lifecycle.createPendingUser({
+    actorId,
+    login: "late@example.test",
+    displayName: "Late",
+  });
+  const userId = issued.user.id;
+  await lifecycle.disableUser({ actorId, userId });
+  await lifecycle.reenableUser({ actorId, userId });
+  const password = "Initial-Secret_2026!";
+  await assert.rejects(
+    () => lifecycle.redeemCredential({ credential: issued.credential, password }),
+    isCode("invalid_credential"),
+  );
+
+  const recovery = await lifecycle.startPasswordRecovery({ actorId, userId });
+  const redeemed = await lifecycle.redeemCredential({
+    credential: recovery.credential,
+    password,
+  });
+  assert.equal(redeemed.status, "active");
+  assert.equal(
+    (await authentication.authenticatePassword({ login: "late@example.test", password })).subject,
+    userId,
+  );
+
+  // A later recovery replaces that password like any other.
+  const again = await lifecycle.startPasswordRecovery({ actorId, userId });
+  await assert.rejects(
+    () => authentication.authenticatePassword({ login: "late@example.test", password }),
+    isCode("invalid_credentials"),
+  );
+  await lifecycle.redeemCredential({
+    credential: again.credential,
+    password: "Second-Secret_2026!",
+  });
+  await database.close();
+});
+
+test("never issues a recovery credential for a service account", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  const options = { passwordHashing: passwordOptions };
+  const administrator = await createIdentityService(database, options).bootstrapAdministrator({
+    login: "admin@example.test",
+    displayName: "Administrator",
+    password: "Correct-Horse_2026!",
+  });
+  const actorId = administrator.subject as never;
+  const created = await createServiceAccountService(database, {
+    resources: { api: { resource: "https://api.example.test/", scopes: ["read"] } },
+  }).createServiceAccount({
+    actorId,
+    displayName: "Backup job",
+  });
+  await assert.rejects(
+    () =>
+      createIdentityUserLifecycleService(database, options).startPasswordRecovery({
+        actorId,
+        userId: created.id,
+      }),
+    isCode("conflict"),
   );
   await database.close();
 });

@@ -291,12 +291,15 @@ export class IdentityUserLifecycleService {
         if (currentUser.status === "pending-setup") throw invalidCredential();
         const prior =
           await repositories.passwordCredentials.findByUserId(currentUser.id);
-        if (prior === null) throw invalidCredential();
         await repositories.oauthArtifacts.destroy("TotpCredential", currentUser.id);
-        credential = await repositories.passwordCredentials.compareAndSet(
-          { ...hashed, version: prior.version + 1 },
-          prior.version,
-        );
+        // A person disabled before completing setup has no password to replace.
+        credential =
+          prior === null
+            ? await repositories.passwordCredentials.insert(hashed)
+            : await repositories.passwordCredentials.compareAndSet(
+                { ...hashed, version: prior.version + 1 },
+                prior.version,
+              );
       }
       const updated: IdentityUser = {
         ...currentUser,

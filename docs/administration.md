@@ -83,7 +83,9 @@ together with the address `<issuer>/setup`; there they choose their password
 ([rules](security.md#defaults)).
 `idctl user recover` does the same for a forgotten or compromised password. The
 current password stops working immediately; redeeming the credential also removes
-the enrolled second factor. The provider sends no e-mail.
+the enrolled second factor. It also gives a first password to a person whose
+account was disabled before setup was completed and is enabled again. The
+provider sends no e-mail.
 
 ## Management API
 
