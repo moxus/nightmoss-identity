@@ -26,3 +26,11 @@ test("invalid configuration is rejected with a clear error", () => {
     );
   assert.throws(() => loadConfig({}), ConfigurationError);
 });
+
+test("settings accepted by earlier versions still start", () => {
+  for (const environment of [
+    { IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS: "60" },
+    { IDENTITY_NATIVE_REDIRECT_SCHEMES: "ftp" },
+  ])
+    assert.doesNotThrow(() => loadConfig({ IDENTITY_ISSUER: "https://id.example.test/", ...environment }));
+});

@@ -1,7 +1,8 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
+  CLIENT_SECRET_HASH_PREFIX,
+  clientSecretHash,
   identityId,
-  isActiveIdentityAdministratorAssignment,
   type IdentityAuditEvent,
   type IdentityDatabaseAdapter,
   type IdentityRepositories,
@@ -13,6 +14,7 @@ import {
   type UserId,
 } from "@nightmoss-identity/identity-core";
 
+import { requireAdministrator } from "./administrator.js";
 import { IdentityServiceError } from "./errors.js";
 import type { IdentityUserView } from "./user-lifecycle-service.js";
 
@@ -50,17 +52,6 @@ export interface ServiceAccountServiceOptions {
 }
 
 const REVOKED_CONFIDENTIAL_CLIENT_MODEL = "RevokedManagedClient";
-
-const CLIENT_SECRET_HASH_PREFIX = "sha256:";
-
-/**
- * Storage form of a client secret. Only this digest is persisted; the secret
- * itself is returned to the administrator once. Secrets are 48 random bytes,
- * so a single SHA-256 pass is sufficient. `@nightmoss-identity/identity-oidc` hashes the
- * presented secret the same way before comparing and must stay in agreement.
- */
-export const storedClientSecret = (secret: string): string =>
-  `${CLIENT_SECRET_HASH_PREFIX}${createHash("sha256").update(secret).digest("base64url")}`;
 
 export class ServiceAccountService {
   readonly #database: IdentityDatabaseAdapter;
@@ -102,7 +93,7 @@ export class ServiceAccountService {
       version: 0,
     };
     await this.#database.transaction(async (repositories) => {
-      await requireHumanAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       await repositories.users.insert(user);
       await repositories.audit.append(
         audit(
@@ -130,7 +121,7 @@ export class ServiceAccountService {
     const clientSecret = this.#secret();
     const now = this.#instant();
     const resource = await this.#database.transaction(async (repositories) => {
-      await requireHumanAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       await requireActiveServiceAccount(repositories, input.serviceAccountId);
       const resource = await this.#resource(input.resource, input.scopes, repositories);
       await repositories.oauthArtifacts.upsert(
@@ -175,7 +166,7 @@ export class ServiceAccountService {
     readonly page: PageRequest;
   }): Promise<Page<ManagedConfidentialClient>> {
     return this.#database.transaction(async (repositories) => {
-      await requireHumanAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       await requireServiceAccount(repositories, input.serviceAccountId);
       const page = await repositories.oauthArtifacts.listByAccount(
         input.serviceAccountId,
@@ -231,7 +222,7 @@ export class ServiceAccountService {
                 ...client,
                 payload: {
                   ...client.payload,
-                  client_secret: storedClientSecret(secret),
+                  client_secret: clientSecretHash(secret),
                 },
                 updatedAt: now,
               });
@@ -254,7 +245,7 @@ export class ServiceAccountService {
     const now = this.#instant();
     const clientSecret = this.#secret();
     return this.#database.transaction(async (repositories) => {
-      await requireHumanAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const current = await requireManagedClient(repositories, input.clientId);
       await requireActiveServiceAccount(repositories, current.accountId!);
       const payload = current.payload as Record<string, unknown>;
@@ -264,7 +255,7 @@ export class ServiceAccountService {
         ...current,
         payload: {
           ...current.payload,
-          client_secret: storedClientSecret(clientSecret),
+          client_secret: clientSecretHash(clientSecret),
         },
         updatedAt: now,
       });
@@ -294,7 +285,7 @@ export class ServiceAccountService {
   }): Promise<void> {
     const now = this.#instant();
     await this.#database.transaction(async (repositories) => {
-      await requireHumanAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const current = await requireManagedClient(repositories, input.clientId);
       await repositories.oauthArtifacts.destroy("Client", input.clientId);
       await repositories.oauthArtifacts.upsert({
@@ -321,15 +312,6 @@ export class ServiceAccountService {
         ),
       );
     });
-  }
-
-  public async isClientRevoked(clientId: string): Promise<boolean> {
-    return (
-      (await this.#database.reads.oauthArtifacts.find(
-        REVOKED_CONFIDENTIAL_CLIENT_MODEL,
-        clientId,
-      )) !== null
-    );
   }
 
   async #resource(
@@ -373,23 +355,6 @@ export const createServiceAccountService = (
   database: IdentityDatabaseAdapter,
   options: ServiceAccountServiceOptions,
 ) => new ServiceAccountService(database, options);
-
-async function requireHumanAdministrator(
-  repositories: IdentityRepositories,
-  actorId: UserId,
-): Promise<void> {
-  const actor = await repositories.users.findById(actorId);
-  const assignment = await repositories.administratorAssignments.findByUserId(actorId);
-  if (
-    actor?.kind !== "human" ||
-    actor.status !== "active" ||
-    !isActiveIdentityAdministratorAssignment(assignment)
-  )
-    throw new IdentityServiceError(
-      "forbidden",
-      "An active human Identity administrator is required",
-    );
-}
 
 async function requireServiceAccount(
   repositories: IdentityRepositories,
@@ -461,7 +426,7 @@ function clientArtifact(input: {
     id: input.clientId,
     payload: {
       client_id: input.clientId,
-      client_secret: storedClientSecret(input.clientSecret),
+      client_secret: clientSecretHash(input.clientSecret),
       client_secret_expires_at: 0,
       client_name: input.clientName,
       token_endpoint_auth_method: "client_secret_basic",

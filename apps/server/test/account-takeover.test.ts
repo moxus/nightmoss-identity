@@ -364,7 +364,8 @@ test("guessing the current password with a stolen token is throttled per account
   );
   const refused = guesses.filter((response) => response.statusCode === 429);
   assert.equal(refused.length, 4);
-  assert.equal(guesses.filter((response) => response.json().code === "invalid_credentials").length, 10);
+  // Not 401: the token is fine, and the console would take 401 for a lost session.
+  assert.equal(guesses.filter((response) => response.statusCode === 400 && response.json().code === "invalid_credentials").length, 10);
   assert.equal(refused[0]?.json().code, "rate_limited");
   // Even the right password is refused until the window ends.
   assert.equal((await change(ADMIN.password)).statusCode, 429);

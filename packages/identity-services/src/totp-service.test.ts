@@ -104,6 +104,4 @@ test("enrols, verifies without replay and consumes recovery codes", async () => 
   assert.equal(await service.verify(user, "AAAAA-AAAAA"), false);
 
   await assert.rejects(service.beginEnrollment(user, "admin@example.test"));
-  await service.reset(user);
-  assert.equal(await service.isEnrolled(user), false);
 });

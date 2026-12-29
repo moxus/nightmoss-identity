@@ -1,18 +1,14 @@
 import { createHash } from "node:crypto";
+import {
+  CLIENT_SECRET_HASH_PREFIX,
+  clientSecretHash,
+} from "@nightmoss-identity/identity-core";
 import type { AdapterPayload } from "oidc-provider";
 import type { OidcArtifactStore } from "./types.js";
 
-const CLIENT_SECRET_HASH_PREFIX = "sha256:";
-
-/**
- * Storage form of a confidential-client secret. Secrets are 48 random bytes,
- * so one SHA-256 pass is sufficient; no password-style stretching is needed.
- * `@nightmoss-identity/identity-services` writes the same format and must stay in agreement.
- */
+/** Brings a configured or stored client secret, plain or hashed, into storage form. */
 export const hashClientSecret = (secret: string): string =>
-  secret.startsWith(CLIENT_SECRET_HASH_PREFIX)
-    ? secret
-    : `${CLIENT_SECRET_HASH_PREFIX}${createHash("sha256").update(secret).digest("base64url")}`;
+  isHashedClientSecret(secret) ? secret : clientSecretHash(secret);
 
 export const isHashedClientSecret = (value: unknown): value is string =>
   typeof value === "string" && value.startsWith(CLIENT_SECRET_HASH_PREFIX);
@@ -39,9 +35,8 @@ export const hashBasicAuthorization = (header: string): string | undefined => {
     return undefined;
   }
   if (secret.length === 0) return undefined;
-  const hashed = createHash("sha256").update(secret).digest("base64url");
   return `Basic ${Buffer.from(
-    `${decoded.slice(0, separator)}:${encodeURIComponent(`${CLIENT_SECRET_HASH_PREFIX}${hashed}`)}`,
+    `${decoded.slice(0, separator)}:${encodeURIComponent(clientSecretHash(secret))}`,
     "utf8",
   ).toString("base64")}`;
 };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { identityId, type UserId } from "@nightmoss-identity/identity-core";
 import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-core/testing";
 import { createTotpService, totpCode } from "./totp-service.js";
 import { IdentityServiceError } from "./errors.js";
@@ -14,6 +15,26 @@ const passwordOptions = {
   tagLength: 16,
   saltLength: 16,
 } as const;
+
+async function insertBrowserSession(
+  database: InMemoryIdentityDatabaseAdapter,
+  userId: UserId,
+  id: string,
+) {
+  const idHash = identityId<"session-hash">(id);
+  await database.transaction((repositories) =>
+    repositories.browserSessions.insert({
+      idHash,
+      userId,
+      authenticationVersion: 2,
+      createdAt: "2026-01-01T00:01:00.000Z",
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      expiresAt: "2026-01-01T08:01:00.000Z",
+      version: 0,
+    }),
+  );
+  return idHash;
+}
 
 test("runs the complete administrator-controlled user lifecycle without leaking secrets", async () => {
   const database = new InMemoryIdentityDatabaseAdapter();
@@ -96,10 +117,7 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
       }),
     isCode("invalid_credential"),
   );
-  const browserSession = await authentication.login({
-    login: "user@example.test",
-    password: "Initial-Secret_2026!",
-  });
+  const browserSession = await insertBrowserSession(database, issued.user.id, "before-recovery");
 
   const renamed = await lifecycle.updateUser({
     actorId: administratorId,
@@ -135,10 +153,7 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
   });
   assert.equal(await factors.isEnrolled(issued.user.id), true);
   assert.notEqual(firstRecovery.credential, secondRecovery.credential);
-  await assert.rejects(
-    () => authentication.authenticate(browserSession.token),
-    isCode("invalid_session"),
-  );
+  assert.ok((await database.reads.browserSessions.findByHash(browserSession))?.revokedAt);
   await assert.rejects(
     () =>
       lifecycle.redeemCredential({
@@ -157,19 +172,13 @@ test("runs the complete administrator-controlled user lifecycle without leaking 
     password: "Recovery-Password_2026!",
   });
 
-  const changedSession = await authentication.login({
-    login: "renamed@example.test",
-    password: "Recovery-Password_2026!",
-  });
+  const changedSession = await insertBrowserSession(database, issued.user.id, "before-change");
   await lifecycle.changePassword({
     userId: issued.user.id,
     currentPassword: "Recovery-Password_2026!",
     newPassword: "Changed-Password_2026!",
   });
-  await assert.rejects(
-    () => authentication.authenticate(changedSession.token),
-    isCode("invalid_session"),
-  );
+  assert.ok((await database.reads.browserSessions.findByHash(changedSession))?.revokedAt);
 
   await lifecycle.assignAdministrator({
     actorId: administratorId,

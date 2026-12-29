@@ -3,14 +3,18 @@ import {
   IdentityAlreadyExistsError,
   identityId,
   resourceAccessMigrationMarker,
-  isActiveIdentityAdministratorAssignment,
   type IdentityDatabaseAdapter,
   type IdentityRepositories,
   type JsonObject,
   type OAuthArtifact,
   type UserId,
 } from "@nightmoss-identity/identity-core";
-import { IdentityServiceError } from "@nightmoss-identity/identity-services";
+import { permitsRedirect } from "@nightmoss-identity/identity-oidc";
+import {
+  activeAdministratorAssignment,
+  IdentityServiceError,
+  requireAdministrator,
+} from "@nightmoss-identity/identity-services";
 import {
   ADMIN_CLI_CLIENT_ID,
   ADMIN_WEB_CLIENT_ID,
@@ -139,38 +143,16 @@ const validateVersion = (version: unknown, current: number): void => {
 
 const validateRedirects = (
   client: ClientConfig,
-  schemes: readonly string[],
+  schemes: ReadonlySet<string>,
 ): void => {
   for (const value of [
     ...client.redirectUris,
     ...client.postLogoutRedirectUris,
   ]) {
-    const url = new URL(value);
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    const scheme = url.protocol.slice(0, -1);
-    const claimedHttps =
-      url.protocol === "https:" &&
-      (client.applicationType === "web" || !loopback);
-    const localHttp =
-      client.applicationType === "native" &&
-      url.protocol === "http:" &&
-      loopback;
-    const privateScheme =
-      client.applicationType === "native" &&
-      ![
-        "http",
-        "https",
-        "data",
-        "javascript",
-        "vbscript",
-        "file",
-        "about",
-        "blob",
-        "ftp",
-      ].includes(scheme) &&
-      (scheme.includes(".") || schemes.includes(scheme)) &&
-      (url.hostname.length > 0 || url.pathname.startsWith("/"));
-    if (value.length > 2048 || !(claimedHttps || localHttp || privateScheme))
+    if (
+      value.length > 2048 ||
+      !permitsRedirect(new URL(value), client.applicationType, schemes)
+    )
       throw invalid(
         "Redirect URIs must be HTTPS, native HTTP loopback, or approved native private-use URIs",
       );
@@ -361,19 +343,10 @@ export class IdentityRegistry {
       assigned: await this.#database.reads.oauthArtifacts.find(MEMBERS(name), userId) !== null,
     })));
     // The administrator role, not an assignment, opens the management API.
-    const builtin = await this.#isAdministrator(userId)
+    const builtin = await activeAdministratorAssignment(this.#database.reads, userId) !== null
       ? [{ name: this.#builtinResource.name, mode: "administrator" as const, assigned: false }]
       : [];
     return { items: [...builtin, ...assignments] };
-  }
-
-  async #isAdministrator(userId: UserId): Promise<boolean> {
-    const [user, assignment] = await Promise.all([
-      this.#database.reads.users.findById(userId),
-      this.#database.reads.administratorAssignments.findByUserId(userId),
-    ]);
-    return user?.kind === "human" && user.status === "active" &&
-      isActiveIdentityAdministratorAssignment(assignment);
   }
 
   public async setAccessMode(actor: UserId, name: string, mode: unknown) {
@@ -552,7 +525,7 @@ export class IdentityRegistry {
         secretHash:
           secretHash === null ? undefined : (secretHash ?? prior?.secretHash),
       });
-      validateRedirects(client, this.#config.nativeRedirectSchemes);
+      validateRedirects(client, new Set(this.#config.nativeRedirectSchemes));
       const stored = await this.#persist(
         repositories,
         actorId,
@@ -570,18 +543,7 @@ export class IdentityRegistry {
   ): Promise<T> {
     try {
       return await this.#database.transaction(async (repositories) => {
-        const actor = await repositories.users.findById(actorId);
-        const assignment =
-          await repositories.administratorAssignments.findByUserId(actorId);
-        if (
-          actor?.kind !== "human" ||
-          actor.status !== "active" ||
-          !isActiveIdentityAdministratorAssignment(assignment)
-        )
-          throw new IdentityServiceError(
-            "forbidden",
-            "An active human administrator is required",
-          );
+        await requireAdministrator(repositories, actorId);
         return write(repositories, new Date().toISOString());
       });
     } catch (error) {

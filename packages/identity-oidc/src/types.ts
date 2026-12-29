@@ -132,8 +132,6 @@ export interface IdentityOidcOptions {
   readonly listManagedResources?: () => Promise<readonly IdentityResourceServer[]>;
   readonly accessTokenTtlSeconds?: number;
   readonly refreshTokenTtlSeconds?: number;
-  /** @deprecated Accepted for compatibility. Refresh tokens are always single-use. */
-  readonly refreshTokenRetryGraceSeconds?: number;
   readonly allowDynamicRegistration?: boolean;
   /** Enables Client ID Metadata Document clients. Defaults to true. */
   readonly allowClientMetadataDocuments?: boolean;

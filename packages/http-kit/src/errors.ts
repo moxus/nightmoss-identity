@@ -38,14 +38,9 @@ const statusByCode: Readonly<Record<string, number>> = {
   already_exists: 409,
   bad_request: 400,
   conflict: 409,
-  bootstrap_unavailable: 409,
-  final_administrator: 409,
   forbidden: 403,
-  invalid_bootstrap_token: 403,
   invalid_cursor: 400,
-  invalid_credentials: 401,
   invalid_input: 400,
-  invalid_session: 401,
   not_found: 404,
   not_acceptable: 406,
   unsupported_media_type: 415,
@@ -55,7 +50,6 @@ const statusByCode: Readonly<Record<string, number>> = {
   unauthorized: 401,
   unavailable: 503,
   validation_failed: 400,
-  weak_password: 400,
 };
 
 const publicCode = (error: CodedError, statusCode: number): string => {

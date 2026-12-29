@@ -13,7 +13,6 @@ import type {
   BrowserSession,
   IdentityAdministratorAssignment,
   IdentityAuditEvent,
-  IdentityStorageHealth,
   IdentityUser,
   OAuthArtifact,
   Page,
@@ -79,12 +78,6 @@ export class InMemoryIdentityDatabaseAdapter
   }
   public async close(): Promise<void> {
     this.#open = false;
-  }
-  public async health(): Promise<IdentityStorageHealth> {
-    return {
-      status: this.#open ? "healthy" : "unhealthy",
-      checkedAt: new Date().toISOString(),
-    };
   }
   public async transaction<T>(
     work: (repositories: IdentityRepositories) => Promise<T>,

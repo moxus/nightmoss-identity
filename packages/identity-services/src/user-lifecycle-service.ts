@@ -19,6 +19,10 @@ import {
   type UserId,
 } from "@nightmoss-identity/identity-core";
 import { tokenHash } from "./token-hash.js";
+import {
+  activeAdministratorAssignment,
+  requireAdministrator,
+} from "./administrator.js";
 import { IdentityServiceError } from "./errors.js";
 import { normalizeLogin } from "./identity-service.js";
 import {
@@ -109,15 +113,7 @@ export class IdentityUserLifecycleService {
   }
 
   public async administratorAssignmentVersion(userId: UserId): Promise<number | null> {
-    const [user, assignment] = await Promise.all([
-      this.#database.reads.users.findById(userId),
-      this.#database.reads.administratorAssignments.findByUserId(userId),
-    ]);
-    return (
-      user?.kind === "human" &&
-      user?.status === "active" &&
-      isActiveIdentityAdministratorAssignment(assignment)
-    ) ? assignment.version : null;
+    return (await activeAdministratorAssignment(this.#database.reads, userId))?.version ?? null;
   }
 
   public async createPendingUser(input: {
@@ -141,7 +137,7 @@ export class IdentityUserLifecycleService {
     };
     const issued = this.#credential(user, "setup", input.actorId, now);
     await this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       await repositories.users.insert(user);
       await repositories.setupCredentials.insert(issued.stored);
       await repositories.audit.append(
@@ -173,7 +169,7 @@ export class IdentityUserLifecycleService {
     page: PageRequest,
   ): Promise<Page<IdentityUserView>> {
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, actorId);
+      await requireAdministrator(repositories, actorId);
       const result = await repositories.users.list(page);
       return { ...result, items: result.items.map(view) };
     });
@@ -184,7 +180,7 @@ export class IdentityUserLifecycleService {
     page: AuditPageRequest,
   ): Promise<Page<IdentityAuditEvent>> {
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, actorId);
+      await requireAdministrator(repositories, actorId);
       return repositories.audit.list(page);
     });
   }
@@ -194,7 +190,7 @@ export class IdentityUserLifecycleService {
     userId: UserId,
   ): Promise<IdentityUserView> {
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, actorId);
+      await requireAdministrator(repositories, actorId);
       return view(await requireUser(repositories, userId));
     });
   }
@@ -219,7 +215,7 @@ export class IdentityUserLifecycleService {
         : normalizeDisplayName(input.displayName);
     const now = this.#instant();
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const current = await requireUser(repositories, input.userId);
       if (current.version !== input.expectedVersion) throw conflict();
       const updated: IdentityUser = {
@@ -344,7 +340,7 @@ export class IdentityUserLifecycleService {
       this.#random,
     );
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const user = await requireUser(repositories, input.userId);
       if (user.kind !== "human")
         throw new IdentityServiceError(
@@ -469,7 +465,7 @@ export class IdentityUserLifecycleService {
   }): Promise<IdentityUserView> {
     const now = this.#instant();
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const user = await requireUser(repositories, input.userId);
       if (user.status === "disabled") return view(user);
       await this.#preventFinalAdministratorRemoval(repositories, user);
@@ -500,7 +496,7 @@ export class IdentityUserLifecycleService {
   }): Promise<IdentityUserView> {
     const now = this.#instant();
     return this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const user = await requireUser(repositories, input.userId);
       if (user.status !== "disabled")
         throw new IdentityServiceError("conflict", "User is not disabled");
@@ -525,7 +521,7 @@ export class IdentityUserLifecycleService {
   }): Promise<void> {
     const now = this.#instant();
     await this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const user = await requireUser(repositories, input.userId);
       if (user.status !== "active" || user.kind !== "human")
         throw new IdentityServiceError(
@@ -581,7 +577,7 @@ export class IdentityUserLifecycleService {
   }): Promise<void> {
     const now = this.#instant();
     await this.#transaction(async (repositories) => {
-      await this.#requireAdministrator(repositories, input.actorId);
+      await requireAdministrator(repositories, input.actorId);
       const assignment =
         await repositories.administratorAssignments.findByUserId(input.userId);
       if (!isActiveIdentityAdministratorAssignment(assignment))
@@ -652,23 +648,6 @@ export class IdentityUserLifecycleService {
       after = page.nextCursor;
     } while (after !== undefined);
     return count;
-  }
-
-  async #requireAdministrator(
-    repositories: IdentityRepositories,
-    actorId: UserId,
-  ): Promise<void> {
-    const user = await repositories.users.findById(actorId);
-    const assignment = await repositories.administratorAssignments.findByUserId(actorId);
-    if (
-      user?.kind !== "human" ||
-      user.status !== "active" ||
-      !isActiveIdentityAdministratorAssignment(assignment)
-    )
-      throw new IdentityServiceError(
-        "forbidden",
-        "Identity administrator authority is required",
-      );
   }
 
   #credential(
@@ -774,7 +753,7 @@ function normalizeDisplayName(value: string): string {
 }
 
 function credentialHash(token: string): SetupCredentialHash {
-  return tokenHash<"setup-credential-hash">(token);
+  return tokenHash(token);
 }
 
 function safeCredentialHash(token: string): SetupCredentialHash | null {

@@ -20,6 +20,7 @@
     "@fastify/formbody": "^8.0.2",
     "@fastify/rate-limit": "^11.1.0",
     "@nightmoss-identity/http-kit": "workspace:*",
+    "@nightmoss-identity/identity-core": "workspace:*",
     "fastify": "^5.6.2",
     "oidc-provider": "~9.10.0",
     "qrcode-generator": "2.0.4"

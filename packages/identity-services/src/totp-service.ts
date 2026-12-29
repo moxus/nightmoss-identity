@@ -244,13 +244,6 @@ export class TotpService {
     });
   }
 
-  /** Removes the enrolment, for example after an administrator recovery. */
-  public async reset(userId: UserId): Promise<void> {
-    await this.#database.transaction(async (repositories) => {
-      await repositories.oauthArtifacts.destroy(TOTP_CREDENTIAL_MODEL, userId);
-    });
-  }
-
   /** The credential version an enrolment is bound to; throws when none may start. */
   async #enrollableVersion(
     userId: UserId,

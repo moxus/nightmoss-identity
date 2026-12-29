@@ -181,7 +181,6 @@ export const initializeIdentity = async (
         requireSecondFactor: config.requireSecondFactor,
         accessTokenTtlSeconds: config.accessTokenTtlSeconds,
         refreshTokenTtlSeconds: config.refreshTokenTtlSeconds,
-        refreshTokenRetryGraceSeconds: config.refreshTokenRetryGraceSeconds,
         audit,
         ...(fetch === undefined ? {} : { fetch }),
       },

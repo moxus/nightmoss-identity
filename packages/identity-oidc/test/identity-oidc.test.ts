@@ -7,11 +7,11 @@ import Fastify from "fastify";
 import {
   createIdentityOidcRuntime,
   generateDevelopmentJwks,
-  InMemoryOidcArtifactStore,
   registerPublicClient,
   type IdentityAccountDirectory,
   type IdentityLoginAuditEvent,
 } from "../src/index.js";
+import { InMemoryOidcArtifactStore } from "./in-memory-store.js";
 
 const accounts: IdentityAccountDirectory = {
   async authenticatePassword(login, password) {
@@ -57,7 +57,6 @@ const runtimeOptions = () => ({
   ],
   accessTokenTtlSeconds: 60,
   refreshTokenTtlSeconds: 15 * 60,
-  refreshTokenRetryGraceSeconds: 60,
 });
 
 const updateCookies = (
@@ -96,18 +95,6 @@ const compactSegment = (
     Buffer.from(segment, "base64url").toString("utf8"),
   ) as Record<string, unknown>;
 };
-
-test("bounds the refresh-token retry recovery window", () => {
-  assert.throws(
-    () =>
-      createIdentityOidcRuntime(
-        accounts,
-        new InMemoryOidcArtifactStore(),
-        { ...runtimeOptions(), refreshTokenRetryGraceSeconds: 301 },
-      ),
-    /refreshTokenRetryGraceSeconds must be an integer from 0 to 300/u,
-  );
-});
 
 test("restricted DCR persists public clients and rejects confidential metadata", async () => {
   const artifacts = new InMemoryOidcArtifactStore();
@@ -169,6 +156,27 @@ test("restricted DCR persists public clients and rejects confidential metadata",
     ),
     /Redirect URIs must be HTTPS/u,
   );
+});
+
+test("restricted DCR refuses redirects the provider would never accept", async () => {
+  const artifacts = new InMemoryOidcArtifactStore();
+  const register = (application_type: string, uri: string) =>
+    registerPublicClient(
+      artifacts,
+      { application_type, redirect_uris: [uri] },
+      new Set(["app:read"]),
+      undefined,
+      new Set(["vbscript", "ftp", "editor"]),
+    );
+  for (const uri of ["https://localhost/callback", "https://127.0.0.1/callback", "vbscript://run/x", "ftp://files.example/x"])
+    await assert.rejects(register("native", uri), /Redirect URIs must be HTTPS/u, uri);
+  for (const [type, uri] of [
+    ["native", "http://localhost/callback"],
+    ["native", "https://client.example/callback"],
+    ["native", "editor://callback/x"],
+    ["web", "https://localhost/callback"],
+  ] as const)
+    assert.deepEqual((await register(type, uri)).redirect_uris, [uri]);
 });
 
 test("restricted DCR keeps post-logout redirects on a registered redirect origin", async () => {

@@ -13,7 +13,6 @@ import {
   type IdentityAuditEvent,
   type IdentityDatabaseAdapter,
   type IdentityRepositories,
-  type IdentityStorageHealth,
   type IdentityUser,
   type OAuthArtifact,
   type Page,
@@ -65,14 +64,6 @@ export class SqliteIdentityDatabaseAdapter implements IdentityDatabaseAdapter {
     migrate(db);
     this.#db = db;
     this.#closing = false;
-  }
-  public async health(): Promise<IdentityStorageHealth> {
-    try {
-      this.#require().prepare("SELECT 1").get();
-      return { status: "healthy", checkedAt: new Date().toISOString() };
-    } catch {
-      return { status: "unhealthy", checkedAt: new Date().toISOString() };
-    }
   }
   public async transaction<T>(
     work: (repositories: IdentityRepositories) => Promise<T>,

@@ -7,12 +7,12 @@ import {
   createIdentityOidcRuntime,
   generateDevelopmentJwks,
   hashClientSecret,
-  InMemoryOidcArtifactStore,
   type IdentityAccountDirectory,
   type IdentityOidcAuditEvent,
   type IdentityOidcOptions,
   type OidcArtifactStore,
 } from "../src/index.js";
+import { InMemoryOidcArtifactStore } from "./in-memory-store.js";
 
 const ISSUER = "https://id.example.test/identity";
 const MCP = "https://id.example.test/mcp";

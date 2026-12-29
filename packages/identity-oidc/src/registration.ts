@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AdapterPayload, ResponseType } from "oidc-provider";
+import { DEFAULT_NATIVE_REDIRECT_SCHEMES, permitsRedirect } from "./redirects.js";
 import type { OidcArtifactStore } from "./types.js";
 
 export class DynamicRegistrationError extends Error {
@@ -97,15 +98,9 @@ const optionalString = (value: unknown, name: string): string | undefined => {
   return value;
 };
 
-/** Private-use schemes accepted without a reverse-domain name. */
-export const DEFAULT_NATIVE_REDIRECT_SCHEMES: readonly string[] = [
-  "cursor",
-  "vscode",
-];
-
 const redirectUri = (
   value: string,
-  applicationType: "native" | "web",
+  applicationType: "native" | "web" | undefined,
   nativeSchemes: ReadonlySet<string>,
 ): string => {
   if (value.length > 2_048) {
@@ -123,28 +118,8 @@ const redirectUri = (
       "redirect_uris contains an invalid URI",
     );
   }
-  const loopback =
-    applicationType === "native" &&
-    (url.hostname === "localhost" ||
-      url.hostname === "127.0.0.1" ||
-      url.hostname === "[::1]");
-  const privateUseScheme =
-    applicationType === "native" &&
-    url.protocol !== "http:" &&
-    url.protocol !== "https:" &&
-    url.protocol !== "file:" &&
-    url.protocol !== "data:" &&
-    url.protocol !== "javascript:" &&
-    /^[a-z][a-z0-9+.-]*:$/u.test(url.protocol) &&
-    // A private-use scheme hands the authorization code to whichever local
-    // application claimed it. Reverse-domain names (RFC 8252 section 7.1)
-    // are owned by their domain; anything else must be explicitly allowed.
-    (url.protocol.includes(".") ||
-      nativeSchemes.has(url.protocol.slice(0, -1))) &&
-    (url.hostname.length > 0 || url.pathname.startsWith("/"));
   if (
-    (!loopback && url.protocol !== "https:" && !privateUseScheme) ||
-    (loopback && url.protocol !== "http:" && url.protocol !== "https:") ||
+    !permitsRedirect(url, applicationType, nativeSchemes) ||
     url.username !== "" ||
     url.password !== "" ||
     url.hash !== ""
@@ -165,7 +140,7 @@ const redirectUri = (
 export const publicClientRedirects = (
   redirectUris: readonly string[],
   postLogoutRedirectUris: readonly string[] | undefined,
-  applicationType: "native" | "web",
+  applicationType: "native" | "web" | undefined,
   nativeSchemes: ReadonlySet<string>,
 ) => {
   const redirects = redirectUris.map((value) =>

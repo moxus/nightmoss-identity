@@ -42,21 +42,16 @@ export const accountDirectory = (
   },
 
   async findAccountById(id) {
-    try {
-      const principal = await service.findAccountById(identityId<"user">(id));
-      return principal === null
-        ? null
-        : {
-            id: principal.subject,
-            login: principal.login,
-            displayName: principal.displayName,
-            status: "active",
-            authenticationVersion: principal.authenticationVersion,
-          };
-    } catch (error) {
-      if (error instanceof TypeError) return null;
-      throw error;
-    }
+    const principal = await service.findAccountById(id);
+    return principal === null
+      ? null
+      : {
+          id: principal.subject,
+          login: principal.login,
+          displayName: principal.displayName,
+          status: "active",
+          authenticationVersion: principal.authenticationVersion,
+        };
   },
 });
 

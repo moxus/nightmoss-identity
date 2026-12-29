@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { DEFAULT_NATIVE_REDIRECT_SCHEMES } from "@nightmoss-identity/identity-oidc";
 
 export class ConfigurationError extends Error {
   public constructor(message: string) {
@@ -30,7 +31,6 @@ export interface IdentityServerConfig {
   readonly requireSecondFactor: boolean;
   readonly accessTokenTtlSeconds: number;
   readonly refreshTokenTtlSeconds: number;
-  readonly refreshTokenRetryGraceSeconds: number;
   readonly signingKeyStagingSeconds: number;
   readonly signingKeyVerificationSeconds: number;
 }
@@ -134,9 +134,11 @@ export const loadConfig = (
     );
   const schemes = (
     environment.IDENTITY_NATIVE_REDIRECT_SCHEMES === undefined
-      ? ["cursor", "vscode"]
+      ? DEFAULT_NATIVE_REDIRECT_SCHEMES
       : list(environment.IDENTITY_NATIVE_REDIRECT_SCHEMES)
   ).map((scheme) => scheme.toLowerCase());
+  // Other reserved schemes are refused when a client is registered. Refusing
+  // them here as well would keep an installation that lists one from starting.
   if (
     schemes.some(
       (scheme) =>
@@ -199,13 +201,6 @@ export const loadConfig = (
       14 * 24 * 60 * 60,
       5 * 60,
       90 * 24 * 60 * 60,
-    ),
-    refreshTokenRetryGraceSeconds: integer(
-      "IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS",
-      environment.IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS,
-      0,
-      0,
-      300,
     ),
     signingKeyStagingSeconds: integer(
       "IDENTITY_SIGNING_KEY_STAGING_SECONDS",

@@ -5,10 +5,11 @@
  * example inside the container) and needs no network login. Access to the
  * data directory is therefore the authorization.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
+  clientSecretHash,
   identityId,
   type IdentityAuditEvent,
   type Page,
@@ -278,8 +279,6 @@ const allPages = async <T>(
   return items;
 };
 
-const secretHash = (secret: string): string =>
-  `sha256:${createHash("sha256").update(secret).digest("base64url")}`;
 const newSecret = (): string => randomBytes(32).toString("base64url");
 
 const readSecretLine = async (prompt: string): Promise<string> => {
@@ -322,7 +321,7 @@ const run = async (argv: readonly string[]): Promise<void> => {
     const secret = generate ? newSecret() : await readSecretLine("Client secret: ");
     if (secret.length < 32)
       throw new UsageError("A client secret needs at least 32 characters");
-    print({ ...(generate ? { secret } : {}), secretHash: secretHash(secret) });
+    print({ ...(generate ? { secret } : {}), secretHash: clientSecretHash(secret) });
     return;
   }
 
@@ -532,7 +531,7 @@ const execute = async (
         ...applicationFields(),
         ...(clientSecret === undefined
           ? {}
-          : { secretHash: secretHash(clientSecret) }),
+          : { secretHash: clientSecretHash(clientSecret) }),
       });
       return clientSecret === undefined
         ? application
@@ -562,7 +561,7 @@ const execute = async (
       const clientSecret = newSecret();
       const application = await registry.saveApplication(
         actorId,
-        { secretHash: secretHash(clientSecret) },
+        { secretHash: clientSecretHash(clientSecret) },
         options.required("client-id"),
       );
       return { ...application, clientSecret };

@@ -1,7 +1,4 @@
-export {
-  createOidcAdapterFactory,
-  InMemoryOidcArtifactStore,
-} from "./adapter.js";
+export { createOidcAdapterFactory } from "./adapter.js";
 export { generateDevelopmentJwks } from "./keys.js";
 export {
   SigningKeyRotationError,
@@ -15,10 +12,10 @@ export {
   type SigningKeyStore,
 } from "./signing-keys.js";
 export {
-  DEFAULT_NATIVE_REDIRECT_SCHEMES,
   DynamicRegistrationError,
   registerPublicClient,
 } from "./registration.js";
+export { DEFAULT_NATIVE_REDIRECT_SCHEMES, permitsRedirect } from "./redirects.js";
 export { createIdentityOidcRuntime } from "./provider.js";
 export { hashClientSecret, isHashedClientSecret } from "./secrets.js";
 export type {

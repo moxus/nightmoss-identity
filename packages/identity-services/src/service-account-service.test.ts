@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { clientSecretHash } from "@nightmoss-identity/identity-core";
 import { InMemoryIdentityDatabaseAdapter } from "@nightmoss-identity/identity-core/testing";
 
 import { createIdentityService } from "./identity-service.js";
-import {
-  createServiceAccountService,
-  storedClientSecret,
-} from "./service-account-service.js";
+import { createServiceAccountService } from "./service-account-service.js";
 import { createIdentityUserLifecycleService } from "./user-lifecycle-service.js";
 
 test("human administrators create, rotate and revoke confidential service clients", async () => {
@@ -84,7 +82,7 @@ test("human administrators create, rotate and revoke confidential service client
   assert.equal(JSON.stringify(stored).includes(issued.clientSecret), false);
   assert.equal(
     stored?.payload.client_secret,
-    storedClientSecret(issued.clientSecret),
+    clientSecretHash(issued.clientSecret),
   );
   // A secret written in the clear by an earlier version is replaced once.
   assert.ok(stored);
@@ -102,7 +100,7 @@ test("human administrators create, rotate and revoke confidential service client
   );
   assert.equal(
     migrated?.payload.client_secret,
-    storedClientSecret(issued.clientSecret),
+    clientSecretHash(issued.clientSecret),
   );
   assert.equal(migrated?.accountId, account.id);
   const listed = await service.listClients({
@@ -123,7 +121,7 @@ test("human administrators create, rotate and revoke confidential service client
   assert.equal(
     (await database.reads.oauthArtifacts.find("Client", issued.clientId))
       ?.payload.client_secret,
-    storedClientSecret(rotated.clientSecret),
+    clientSecretHash(rotated.clientSecret),
   );
 
   await service.revokeClient({
@@ -134,8 +132,6 @@ test("human administrators create, rotate and revoke confidential service client
     await database.reads.oauthArtifacts.find("Client", issued.clientId),
     null,
   );
-  assert.equal(await service.isClientRevoked(issued.clientId), true);
-  assert.equal(await service.isClientRevoked("human-client"), false);
   const audit = await database.reads.audit.list({ limit: 20 });
   assert.equal(JSON.stringify(audit).includes(issued.clientSecret), false);
   assert.equal(JSON.stringify(audit).includes(rotated.clientSecret), false);

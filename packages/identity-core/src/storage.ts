@@ -3,7 +3,6 @@ import type {
   BrowserSession,
   IdentityAdministratorAssignment,
   IdentityAuditEvent,
-  IdentityStorageHealth,
   IdentityUser,
   OAuthArtifact,
   Page,
@@ -133,7 +132,6 @@ export interface IdentityRepositories {
 export interface IdentityDatabaseAdapter {
   readonly reads: IdentityRepositories;
   initialize(): Promise<void>;
-  health(): Promise<IdentityStorageHealth>;
   transaction<T>(
     work: (repositories: IdentityRepositories) => Promise<T>,
   ): Promise<T>;

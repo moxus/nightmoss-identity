@@ -162,9 +162,3 @@ export interface Page<T> {
   readonly items: readonly T[];
   readonly nextCursor?: string;
 }
-
-export interface IdentityStorageHealth {
-  readonly status: "healthy" | "degraded" | "unhealthy";
-  readonly checkedAt: Instant;
-  readonly details?: Readonly<Record<string, string | number | boolean>>;
-}

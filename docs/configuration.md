@@ -25,7 +25,7 @@ console, the Management API or `idctl`: people, service accounts,
 | `IDENTITY_NATIVE_REDIRECT_SCHEMES` | `cursor,vscode` | Private URI schemes native clients may redirect to. |
 | `IDENTITY_ACCESS_TOKEN_TTL_SECONDS` | `600` | Lifetime of access tokens. |
 | `IDENTITY_REFRESH_TOKEN_TTL_SECONDS` | `1209600` | Lifetime of refresh tokens (14 days). |
-| `IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS` | `0` | Deprecated. Older valid values are accepted for configuration compatibility. Reusing a rotated refresh token revokes the grant. |
+| `IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS` | `0` | Deprecated and ignored. Reusing a rotated refresh token revokes the grant. |
 | `IDENTITY_SIGNING_KEY_STAGING_SECONDS`, `IDENTITY_SIGNING_KEY_VERIFICATION_SECONDS` | `300` / `900` | How long a new signing key is published before it may sign, and how long the previous one stays published afterwards. See [Rotating the signing key](administration.md#rotating-the-signing-key). |
 
 ## Behind a reverse proxy

@@ -31,11 +31,11 @@ import {
   throttledPage,
 } from "./html.js";
 import {
-  DEFAULT_NATIVE_REDIRECT_SCHEMES,
   DynamicRegistrationError,
   publicClientRedirects,
   registerPublicClient,
 } from "./registration.js";
+import { DEFAULT_NATIVE_REDIRECT_SCHEMES } from "./redirects.js";
 import {
   hashBasicAuthorization,
   hashClientSecret,
@@ -269,17 +269,6 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
     throw new TypeError(
       "Identity requireSecondFactor needs a secondFactor implementation",
     );
-  const refreshTokenRetryGraceSeconds =
-    options.refreshTokenRetryGraceSeconds ?? 0;
-  if (
-    !Number.isSafeInteger(refreshTokenRetryGraceSeconds) ||
-    refreshTokenRetryGraceSeconds < 0 ||
-    refreshTokenRetryGraceSeconds > 5 * 60
-  ) {
-    throw new TypeError(
-      "Identity refreshTokenRetryGraceSeconds must be an integer from 0 to 300",
-    );
-  }
   return {
     issuer: issuer.href.replace(/\/$/u, ""),
     issuerPath: issuer.pathname.replace(/\/$/u, ""),
@@ -793,7 +782,7 @@ export const createIdentityOidcRuntime = (
       publicClientRedirects(
         client.redirectUris ?? [],
         client.postLogoutRedirectUris,
-        "native",
+        undefined,
         options.nativeRedirectSchemes,
       );
       return true;

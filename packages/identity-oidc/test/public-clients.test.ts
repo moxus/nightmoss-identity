@@ -5,8 +5,8 @@ import Fastify from "fastify";
 import {
   createIdentityOidcRuntime,
   generateDevelopmentJwks,
-  InMemoryOidcArtifactStore,
 } from "../src/index.js";
+import { InMemoryOidcArtifactStore } from "./in-memory-store.js";
 
 const RESOURCE = "https://id.example.test/mcp";
 const REDIRECT = "https://client.example/callback";
@@ -194,6 +194,9 @@ test("metadata document clients follow the redirect rules of registered clients"
     "/unlisted-scheme": { application_type: "native", redirect_uris: ["evil:/cb"] },
     "/mixed": { application_type: "native", redirect_uris: [REDIRECT, "evil:/cb"] },
     "/logout-elsewhere": { post_logout_redirect_uris: ["https://elsewhere.example/"] },
+    // Refused by the provider itself, so registration must refuse it as well.
+    "/native-https-loopback": { application_type: "native", redirect_uris: ["https://localhost/callback"] },
+    "/web-loopback": { application_type: "web", redirect_uris: ["https://localhost/callback", "http://localhost/callback"] },
     "/listed-scheme": { application_type: "native", redirect_uris: ["cursor://anysphere.cursor-mcp/oauth/callback"] },
     "/reverse-domain": { application_type: "native", redirect_uris: ["com.example.app:/cb"] },
     // The shapes Claude, Claude Code and Visual Studio Code publish.
@@ -203,7 +206,7 @@ test("metadata document clients follow the redirect rules of registered clients"
     "/logout-same-origin": { post_logout_redirect_uris: ["https://client.example/bye"] },
   };
   const { app } = await start(t, (url) => documents[new URL(url).pathname] ?? {});
-  const refused = ["/unlisted-scheme", "/mixed", "/logout-elsewhere"];
+  const refused = ["/unlisted-scheme", "/mixed", "/logout-elsewhere", "/native-https-loopback"];
   for (const [path, document] of Object.entries(documents)) {
     const redirect = (document["redirect_uris"] as string[] | undefined)?.[0] ?? REDIRECT;
     // Twice: the second answer comes from the cached document.

@@ -1,16 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   IdentityAlreadyExistsError,
-  IdentityConflictError,
   identityId,
-  type BrowserSession,
   type IdentityAuditEvent,
   type IdentityDatabaseAdapter,
   type IdentityUser,
   type JsonObject,
   type UserId,
 } from "@nightmoss-identity/identity-core";
-import { tokenHash } from "./token-hash.js";
 import { IdentityServiceError } from "./errors.js";
 import {
   consumePasswordVerificationTime,
@@ -24,11 +21,6 @@ import {
 
 export interface IdentityServiceOptions {
   readonly passwordHashing?: Partial<PasswordHashingOptions>;
-  readonly session?: Partial<{
-    readonly ttlMs: number;
-    readonly touchIntervalMs: number;
-    readonly tokenBytes: number;
-  }>;
   readonly now?: () => Date;
   readonly randomBytes?: (size: number) => Buffer;
   readonly randomId?: () => string;
@@ -41,20 +33,10 @@ export interface IdentityPrincipal {
   /** Increases whenever credentials are reset or the account is disabled. */
   readonly authenticationVersion: number;
 }
-export interface AuthenticatedIdentitySession {
-  readonly token: string;
-  readonly expiresAt: string;
-  readonly principal: IdentityPrincipal;
-}
 
 export class IdentityService {
   readonly #database: IdentityDatabaseAdapter;
   readonly #password: PasswordHashingOptions;
-  readonly #session: {
-    ttlMs: number;
-    touchIntervalMs: number;
-    tokenBytes: number;
-  };
   readonly #now: () => Date;
   readonly #random: (size: number) => Buffer;
   readonly #id: () => string;
@@ -68,20 +50,6 @@ export class IdentityService {
       ...options.passwordHashing,
     };
     validatePasswordHashingOptions(this.#password);
-    this.#session = {
-      ttlMs: 8 * 60 * 60_000,
-      touchIntervalMs: 5 * 60_000,
-      tokenBytes: 32,
-      ...options.session,
-    };
-    if (
-      this.#session.ttlMs < 300_000 ||
-      this.#session.touchIntervalMs < 60_000 ||
-      this.#session.touchIntervalMs > this.#session.ttlMs ||
-      this.#session.tokenBytes < 32 ||
-      this.#session.tokenBytes > 64
-    )
-      throw new TypeError("Invalid session options");
     this.#now = options.now ?? (() => new Date());
     this.#random = options.randomBytes ?? randomBytes;
     this.#id = options.randomId ?? randomUUID;
@@ -172,93 +140,6 @@ export class IdentityService {
     const user = await this.#database.reads.users.findById(userId);
     return user === null || user.status !== "active" ? null : principal(user);
   }
-  public async login(input: {
-    readonly login: string;
-    readonly password: string;
-  }): Promise<AuthenticatedIdentitySession> {
-    const user = await this.#verifyCredentials(input);
-    const token = this.#random(this.#session.tokenBytes).toString("base64url");
-    const now = this.#instant();
-    const expiresAt = new Date(
-      Date.parse(now) + this.#session.ttlMs,
-    ).toISOString();
-    const session: BrowserSession = {
-      idHash: sessionHash(token),
-      userId: user.id,
-      authenticationVersion: user.authenticationVersion,
-      createdAt: now,
-      lastSeenAt: now,
-      expiresAt,
-      version: 0,
-    };
-    await this.#database.transaction(async (r) => {
-      await r.browserSessions.insert(session);
-      await r.audit.append(
-        this.#audit("identity.session.created", user.id, now, user.id, {}),
-      );
-    });
-    return { token, expiresAt, principal: principal(user) };
-  }
-  public async authenticate(token: string): Promise<IdentityPrincipal> {
-    return principal((await this.#validSession(token, true)).user);
-  }
-  public async logout(token: string): Promise<void> {
-    const hash = safeSessionHash(token);
-    if (hash === null) return;
-    const session = await this.#database.reads.browserSessions.findByHash(hash);
-    if (session === null || session.revokedAt !== undefined) return;
-    const now = this.#instant();
-    await this.#database.transaction(async (r) => {
-      await r.browserSessions.compareAndSet(
-        { ...session, revokedAt: now, version: session.version + 1 },
-        session.version,
-      );
-      await r.audit.append(
-        this.#audit(
-          "identity.session.revoked",
-          session.userId,
-          now,
-          session.userId,
-          {},
-        ),
-      );
-    });
-  }
-  async #validSession(
-    token: string,
-    touch: boolean,
-  ): Promise<{ session: BrowserSession; user: IdentityUser }> {
-    const hash = safeSessionHash(token);
-    if (hash === null) throw invalidSession();
-    const session = await this.#database.reads.browserSessions.findByHash(hash);
-    if (session === null) throw invalidSession();
-    const user = await this.#database.reads.users.findById(session.userId);
-    const now = this.#instant();
-    if (
-      user === null ||
-      user.status !== "active" ||
-      session.revokedAt !== undefined ||
-      session.expiresAt <= now ||
-      session.authenticationVersion !== user.authenticationVersion
-    )
-      throw invalidSession();
-    if (
-      touch &&
-      Date.parse(now) - Date.parse(session.lastSeenAt) >=
-        this.#session.touchIntervalMs
-    )
-      try {
-        await this.#database.transaction((r) =>
-          r.browserSessions.compareAndSet(
-            { ...session, lastSeenAt: now, version: session.version + 1 },
-            session.version,
-          ),
-        );
-      } catch (error) {
-        if (!(error instanceof IdentityConflictError)) throw error;
-      }
-    return { session, user };
-  }
   async #verifyCredentials(input: {
     readonly login: string;
     readonly password: string;
@@ -343,26 +224,10 @@ function principal(value: IdentityUser): IdentityPrincipal {
     authenticationVersion: value.authenticationVersion,
   };
 }
-function sessionHash(token: string) {
-  return tokenHash<"session-hash">(token);
-}
-function safeSessionHash(token: string) {
-  return token.length >= 40 &&
-    token.length <= 128 &&
-    /^[A-Za-z0-9_-]+$/u.test(token)
-    ? sessionHash(token)
-    : null;
-}
 function invalidCredentials() {
   return new IdentityServiceError(
     "invalid_credentials",
     "Login or password is incorrect",
-  );
-}
-function invalidSession() {
-  return new IdentityServiceError(
-    "invalid_session",
-    "Session is invalid or expired",
   );
 }
 function bootstrapUnavailable(cause?: unknown) {

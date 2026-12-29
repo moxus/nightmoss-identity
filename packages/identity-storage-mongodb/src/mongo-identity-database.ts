@@ -10,7 +10,6 @@ import {
   type IdentityAuditEvent,
   type IdentityDatabaseAdapter,
   type IdentityRepositories,
-  type IdentityStorageHealth,
   type IdentityUser,
   type OAuthArtifact,
   type Page,
@@ -85,14 +84,6 @@ export class MongoIdentityDatabaseAdapter implements IdentityDatabaseAdapter {
     }
     await indexes(this.#db, this.#prefix);
     this.#open = true;
-  }
-  public async health(): Promise<IdentityStorageHealth> {
-    try {
-      await this.#require().db.command({ ping: 1 });
-      return { status: "healthy", checkedAt: new Date().toISOString() };
-    } catch {
-      return { status: "unhealthy", checkedAt: new Date().toISOString() };
-    }
   }
   public async transaction<T>(
     work: (repositories: IdentityRepositories) => Promise<T>,

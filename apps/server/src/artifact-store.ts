@@ -16,10 +16,8 @@ const jsonObject = (value: unknown): JsonObject => {
   return JSON.parse(serialized) as JsonObject;
 };
 
-const row = (
-  value: OidcArtifact,
-  prior: OAuthArtifact | null,
-): OAuthArtifact => {
+/** Storage keeps the creation time and counts the version of an existing row. */
+const row = (value: OidcArtifact): OAuthArtifact => {
   const now = new Date().toISOString();
   return {
     model: value.model,
@@ -40,9 +38,9 @@ const row = (
     ...(typeof value.payload.accountId === "string"
       ? { accountId: identityId<"user">(value.payload.accountId) }
       : {}),
-    createdAt: prior?.createdAt ?? now,
+    createdAt: now,
     updatedAt: now,
-    version: prior?.version ?? 0,
+    version: 0,
   };
 };
 
@@ -51,12 +49,8 @@ export const artifactStore = (
   database: IdentityDatabaseAdapter,
 ): OidcArtifactStore => ({
   async upsert(value) {
-    const prior = await database.reads.oauthArtifacts.find(
-      value.model,
-      value.id,
-    );
     await database.transaction(async (repositories) => {
-      await repositories.oauthArtifacts.upsert(row(value, prior));
+      await repositories.oauthArtifacts.upsert(row(value));
     });
   },
 
@@ -67,7 +61,7 @@ export const artifactStore = (
         value.id,
       );
       if (prior === null) return false;
-      await repositories.oauthArtifacts.upsert(row(value, prior));
+      await repositories.oauthArtifacts.upsert(row(value));
       return true;
     });
   },

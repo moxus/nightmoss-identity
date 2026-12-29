@@ -5,7 +5,6 @@ export type IdentityServiceErrorCode =
   | "invalid_credential"
   | "invalid_credentials"
   | "invalid_input"
-  | "invalid_session"
   | "not_found"
   | "weak_password";
 export class IdentityServiceError extends Error {
