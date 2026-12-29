@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,10 +15,13 @@ import {
 
 const CLI = fileURLToPath(new URL("../src/admin.js", import.meta.url));
 
-const setUp = async (t: Parameters<typeof start>[0]) => {
+const setUp = async (
+  t: Parameters<typeof start>[0],
+  extra: Record<string, string> = {},
+) => {
   const directory = await temporaryDirectory(t);
   const issuer = "https://id.example.test";
-  const environment = environmentFor(directory, issuer);
+  const environment = environmentFor(directory, issuer, extra);
   const idctl = (args: readonly string[], input = "") =>
     spawnSync(process.execPath, ["--no-warnings", CLI, ...args], {
       env: { PATH: process.env.PATH ?? "", ...environment },
@@ -176,4 +179,63 @@ test("idctl lists more than one page of people", async (t) => {
       actorId: owner.id as never, login: `person${index}@example.test`, displayName: `Person ${index}`,
     });
   assert.equal(admin<unknown[]>("user", "list").length, 206);
+});
+
+test("idctl rotates the signing key across server restarts", async (t) => {
+  const { directory, issuer, idctl, json, admin } = await setUp(t, {
+    IDENTITY_SIGNING_KEY_STAGING_SECONDS: "0",
+  });
+  assert.equal(idctl(["signing-key", "stage"]).status, 1, "no key ring exists yet");
+  admin("resource", "add", "--name", "orders", "--url", "https://orders.example.test/api", "--scopes", "orders:read");
+  const account = admin<{ id: string }>("service-account", "add", "--name", "Importer");
+  const client = admin<{ clientId: string; clientSecret: string }>(
+    "client", "add", "--service-account", account.id, "--name", "importer",
+    "--resource", "orders", "--scopes", "orders:read",
+  );
+  /** Restarts the server: which keys does it publish, and which one signs? */
+  const restart = async () => {
+    const harness = await start(t, { issuer, directory });
+    const jwks = (await harness.app.inject(`${harness.base}/jwks`)).json<{ keys: { kid: string }[] }>();
+    const issued = await clientCredentials(harness, client, {
+      resource: "https://orders.example.test/api", scope: "orders:read",
+    });
+    const { access_token: token } = issued.json<{ access_token: string }>();
+    const header = JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString()) as { kid: string };
+    await harness.server.close();
+    return { published: jwks.keys.map(({ kid }) => kid).sort(), signer: header.kid };
+  };
+  type Keys = { kid: string; status: string }[];
+  const kid = (keys: Keys, status: string) => keys.find((key) => key.status === status)?.kid ?? "";
+
+  const { signer: first } = await restart();
+  assert.deepEqual(json<Keys>(["signing-key", "list"]).map(({ status }) => status), ["active"]);
+  assert.equal(idctl(["signing-key", "activate"]).status, 2);
+  assert.equal(idctl(["signing-key", "retire"]).status, 2);
+
+  const staged = idctl(["signing-key", "stage"]);
+  assert.equal(staged.status, 0, staged.stderr);
+  const output = JSON.parse(staged.stdout) as { keys: Keys; restartRequired: boolean };
+  assert.equal(output.restartRequired, true);
+  const second = kid(output.keys, "staged");
+  const both = [first, second].sort();
+  assert.deepEqual(await restart(), { published: both, signer: first });
+
+  json(["signing-key", "activate"]);
+  assert.deepEqual(await restart(), { published: both, signer: second });
+  const early = idctl(["signing-key", "retire"]);
+  assert.equal(early.status, 1);
+  assert.match(early.stderr, /^Signing key must remain published/u);
+
+  const path = join(directory, "data", "keys", "signing-key-ring.json");
+  const ring = await readFile(path, "utf8");
+  await writeFile(path, ring.replace(/"retireAfter": "[^"]+"/u, '"retireAfter": "2026-01-01T00:00:00.000Z"'));
+  json(["signing-key", "retire"]);
+  assert.deepEqual(await restart(), { published: [second], signer: second });
+
+  const listed = idctl(["signing-key", "list"]).stdout;
+  for (const { privateJwk } of (JSON.parse(ring) as { keys: { privateJwk: Record<string, string> }[] }).keys)
+    for (const secret of ["d", "p", "q"]) {
+      assert.ok(!staged.stdout.includes(privateJwk[secret] as string));
+      assert.ok(!listed.includes(privateJwk[secret] as string));
+    }
 });

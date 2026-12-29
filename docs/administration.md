@@ -62,6 +62,8 @@ idctl client list   --service-account <id>
 idctl client rotate --client <client id>
 idctl client revoke --client <client id>
 
+idctl signing-key list | stage | activate | retire
+
 idctl audit list [--limit <n>]
 idctl hash-secret [--generate]
 ```
@@ -70,8 +72,8 @@ idctl hash-secret [--generate]
 are explained in [Sign-in for applications](applications.md) and
 [Protecting an API](resource-servers.md).
 
-Every command except `bootstrap-admin` and `hash-secret` acts as an active
-administrator: pass `--as <login>` or set `IDENTITY_ADMIN_LOGIN`. Changes are
+Every command except `bootstrap-admin`, `hash-secret` and `signing-key` acts as
+an active administrator: pass `--as <login>` or set `IDENTITY_ADMIN_LOGIN`. Changes are
 recorded in the audit log under that administrator; reading is not recorded.
 Results are printed as JSON. The exit code is 2 for a wrong command line and 1
 when the operation fails.
@@ -87,10 +89,40 @@ the enrolled second factor. It also gives a first password to a person whose
 account was disabled before setup was completed and is enabled again. The
 provider sends no e-mail.
 
+### Rotating the signing key
+
+The server reads its keys only when it starts, so each step below ends with a
+restart. Run `idctl` as the user the server runs as, because the key files are
+readable only for their owner.
+
+1. `idctl signing-key stage` creates the next key. Restart: the server now
+   publishes it at `<issuer>/jwks`, but still signs with the current one. Wait
+   until APIs have refreshed their cached keys, at least
+   `IDENTITY_SIGNING_KEY_STAGING_SECONDS` after the restart.
+2. `idctl signing-key activate` makes it the signing key. Restart at once: until
+   then the server keeps signing with the previous key. That key stays published
+   so that tokens it signed remain valid.
+3. After `IDENTITY_SIGNING_KEY_VERIFICATION_SECONDS`, counted from that restart,
+   `idctl signing-key retire` removes the previous key. Restart.
+
+`idctl` counts both intervals from its own command and refuses a step that comes
+too early; it cannot see when the server was restarted. The verification time
+must be at least as long as access tokens live
+(`IDENTITY_ACCESS_TOKEN_TTL_SECONDS`), otherwise valid tokens are refused.
+`idctl signing-key list` shows the state and times of all keys, never the private
+part. The steps are recorded in the key file, not in the audit log.
+
+If a key has leaked, waiting only helps whoever has it: set
+`IDENTITY_SIGNING_KEY_STAGING_SECONDS=0` for the `activate` command and
+`IDENTITY_SIGNING_KEY_VERIFICATION_SECONDS=60` for it too, so that `retire` works
+a minute later. Restart after every step here too. Everyone has to renew their
+access tokens then, and an API that caches keys trusts the old one until its
+cache expires.
+
 ## Management API
 
-Everything the console and `idctl` do is available over HTTP below `<issuer>/v1` for
-administrators, with an access token for the resource `<issuer>/v1` and the
+Everything the console and `idctl` do, except rotating the signing key, is
+available over HTTP below `<issuer>/v1` for administrators, with an access token for the resource `<issuer>/v1` and the
 scopes `identity:users:read` / `identity:users:write`. The built-in public
 client `nightmoss-identity-cli` (redirect `http://127.0.0.1:<any port>/callback`)
 exists for obtaining such a token.

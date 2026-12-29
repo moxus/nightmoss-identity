@@ -131,7 +131,7 @@ export class SigningKeyRotationService {
    * instance after this step so JWKS caches can learn the key before activation.
    */
   public async stage(): Promise<SigningKeyRing> {
-    const current = await this.#required();
+    const current = await this.current();
     if (current.keys.some(({ status }) => status === "staged"))
       throw new SigningKeyRotationError(
         "invalid_transition",
@@ -159,7 +159,7 @@ export class SigningKeyRotationService {
    * every token it issued must have expired.
    */
   public async activate(kid: string): Promise<SigningKeyRing> {
-    const current = await this.#required();
+    const current = await this.current();
     const staged = current.keys.find((key) => key.kid === kid);
     if (staged === undefined)
       throw new SigningKeyRotationError("key_not_found", "Signing key not found");
@@ -192,7 +192,7 @@ export class SigningKeyRotationService {
   }
 
   public async retire(kid: string): Promise<SigningKeyRing> {
-    const current = await this.#required();
+    const current = await this.current();
     const target = current.keys.find((key) => key.kid === kid);
     if (target === undefined)
       throw new SigningKeyRotationError("key_not_found", "Signing key not found");
@@ -214,10 +214,11 @@ export class SigningKeyRotationService {
   }
 
   public async providerJwks(): Promise<JWKS> {
-    return signingKeyRingJwks(await this.#required());
+    return signingKeyRingJwks(await this.current());
   }
 
-  async #required(): Promise<SigningKeyRing> {
+  /** The ring including private keys. Never log or print it as a whole. */
+  public async current(): Promise<SigningKeyRing> {
     const current = await this.#store.load();
     if (current === null)
       throw new SigningKeyRotationError(

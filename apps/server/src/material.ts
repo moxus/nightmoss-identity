@@ -70,28 +70,35 @@ const isSecrets = (value: unknown): value is IdentitySecrets => {
 };
 
 
-/**
- * Loads (creating on first start) the signing key ring and the cookie and
- * CSRF secrets. Both live in files with mode 0600, outside the database, so a
- * database copy alone cannot forge tokens, sessions or decrypt second factors.
- */
-export const loadIdentityMaterial = async (input: {
+interface SigningKeyConfiguration {
   readonly keysDirectory: string;
   readonly signingKeyStagingSeconds: number;
   readonly signingKeyVerificationSeconds: number;
-}): Promise<{
-  readonly jwks: IdentityOidcOptions["jwks"];
-  readonly secrets: IdentitySecrets;
-  readonly totpEncryptionKey: Buffer;
-}> => {
-  await mkdir(input.keysDirectory, { recursive: true, mode: 0o700 });
-  const signingKeys = new SigningKeyRotationService(
+}
+
+export const signingKeyRotation = (
+  input: SigningKeyConfiguration,
+): SigningKeyRotationService =>
+  new SigningKeyRotationService(
     new FileSigningKeyStore(join(input.keysDirectory, "signing-key-ring.json")),
     {
       minimumStagingMs: input.signingKeyStagingSeconds * 1_000,
       verificationOverlapMs: input.signingKeyVerificationSeconds * 1_000,
     },
   );
+
+/**
+ * Loads (creating on first start) the signing key ring and the cookie and
+ * CSRF secrets. Both live in files with mode 0600, outside the database, so a
+ * database copy alone cannot forge tokens, sessions or decrypt second factors.
+ */
+export const loadIdentityMaterial = async (input: SigningKeyConfiguration): Promise<{
+  readonly jwks: IdentityOidcOptions["jwks"];
+  readonly secrets: IdentitySecrets;
+  readonly totpEncryptionKey: Buffer;
+}> => {
+  await mkdir(input.keysDirectory, { recursive: true, mode: 0o700 });
+  const signingKeys = signingKeyRotation(input);
   const keyFile = join(input.keysDirectory, "totp-key.json");
   const isTotpKey = (value: unknown): value is string =>
     typeof value === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value) &&

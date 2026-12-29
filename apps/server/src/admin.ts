@@ -16,16 +16,21 @@ import {
   type UserId,
 } from "@nightmoss-identity/identity-core";
 import {
+  SigningKeyRotationError,
+  type SigningKeyRing,
+} from "@nightmoss-identity/identity-oidc";
+import {
   IdentityServiceError,
   normalizeLogin,
 } from "@nightmoss-identity/identity-services";
 import { ConfigurationError, loadConfig } from "./config.js";
 import { openDirectory, type IdentityDirectoryServices } from "./identity.js";
+import { signingKeyRotation } from "./material.js";
 
 const USAGE = `Usage: idctl <command> [options]
 
-Every command except bootstrap-admin and hash-secret acts as an administrator:
-pass --as <administrator login> or set IDENTITY_ADMIN_LOGIN.
+Every command except bootstrap-admin, hash-secret and signing-key acts as an
+administrator: pass --as <administrator login> or set IDENTITY_ADMIN_LOGIN.
 
 Setup
   bootstrap-admin --login <login> --name <display name>
@@ -93,6 +98,17 @@ Machine-to-machine
   client rotate --client <client id>
   client revoke --client <client id>
 
+Signing keys
+  The server reads its keys only when it starts: restart it after each step
+  that changes them. docs/administration.md describes a whole rotation.
+  signing-key list
+  signing-key stage
+        Create the next key. It is published, but does not sign yet.
+  signing-key activate
+        Sign with the staged key. The previous one stays published.
+  signing-key retire
+        Remove the oldest previous key once no token needs it any more.
+
 Other
   audit list [--limit <n>]
         Newest first, 50 events unless --limit says otherwise.
@@ -154,6 +170,10 @@ const COMMANDS: Readonly<Record<string, readonly string[]>> = {
   "client list": ["service-account"],
   "client rotate": ["client"],
   "client revoke": ["client"],
+  "signing-key list": [],
+  "signing-key stage": [],
+  "signing-key activate": [],
+  "signing-key retire": [],
   "audit list": ["limit"],
 };
 const SWITCHES = new Set([
@@ -306,11 +326,42 @@ const run = async (argv: readonly string[]): Promise<void> => {
     return;
   }
 
+  if (command.startsWith("signing-key ")) {
+    print(await changeSigningKeys(command));
+    return;
+  }
+
   const directory = await openDirectory(loadConfig());
   try {
     print(await execute(command, directory, options));
   } finally {
     await directory.close();
+  }
+};
+
+const changeSigningKeys = async (command: string): Promise<unknown> => {
+  const signingKeys = signingKeyRotation(loadConfig());
+  const ring = await signingKeys.current();
+  const described = ({ keys }: SigningKeyRing) =>
+    keys.map(({ privateJwk: _secret, ...key }) => key);
+  switch (command) {
+    case "signing-key list":
+      return described(ring);
+    case "signing-key stage":
+      return { keys: described(await signingKeys.stage()), restartRequired: true };
+    case "signing-key activate": {
+      const staged = ring.keys.find(({ status }) => status === "staged");
+      if (staged === undefined) throw new UsageError("There is no staged signing key");
+      return { keys: described(await signingKeys.activate(staged.kid)), restartRequired: true };
+    }
+    case "signing-key retire": {
+      // Keys are kept in the order they were created.
+      const previous = ring.keys.find(({ status }) => status === "retiring");
+      if (previous === undefined) throw new UsageError("There is no previous signing key");
+      return { keys: described(await signingKeys.retire(previous.kid)), restartRequired: true };
+    }
+    default:
+      throw new UsageError(`Unknown command "${command}"`);
   }
 };
 
@@ -607,7 +658,11 @@ run(process.argv.slice(2)).catch((error: unknown) => {
     process.stderr.write(`${error.message}\n\n${USAGE}`);
     process.exit(2);
   }
-  if (error instanceof ConfigurationError || error instanceof IdentityServiceError) {
+  if (
+    error instanceof ConfigurationError ||
+    error instanceof IdentityServiceError ||
+    error instanceof SigningKeyRotationError
+  ) {
     process.stderr.write(`${error.message}\n`);
     process.exit(1);
   }
