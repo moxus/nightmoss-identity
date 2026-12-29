@@ -153,7 +153,9 @@ test("idctl changes resources, people and the administrator role, and reads the 
 
   const last = idctl(["user", "demote", "--login", ADMIN.login, "--as", ADMIN.login]);
   assert.equal(last.status, 1, last.stdout);
-  const { setupCredential } = admin<{ setupCredential: string }>("user", "add", "--login", "grace@example.test", "--name", "Grace");
+  const added = admin<{ setupCredential: string }>("user", "add", "--login", "grace@example.test", "--name", "Grace");
+  const { setupCredential } = admin<{ setupCredential: string }>("user", "setup", "--login", "grace@example.test");
+  assert.notEqual(setupCredential, added.setupCredential);
   const harness = await start(t, { issuer, directory });
   await harness.server.identity.lifecycle.redeemCredential({ credential: setupCredential, password: ADMIN.password });
   admin("user", "update", "--login", "grace@example.test", "--new-login", "hopper@example.test", "--name", "Grace Hopper");

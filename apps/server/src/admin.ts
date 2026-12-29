@@ -44,6 +44,9 @@ People
         Also tells whether the person is an administrator.
   user add --login <login> --name <display name>
         Prints a one-time setup credential for the new person.
+  user setup --login <login>
+        Prints a new setup credential for a person who has not completed setup.
+        Earlier ones stop working.
   user update --login <login> [--new-login <login>] [--name <display name>]
   user promote --login <login>
         Make an active person an Identity administrator.
@@ -144,6 +147,7 @@ const COMMANDS: Readonly<Record<string, readonly string[]>> = {
   "user update": ["login", "new-login", "name"],
   "user promote": ["login"],
   "user demote": ["login"],
+  "user setup": ["login"],
   "user recover": ["login"],
   "user disable": ["login"],
   "user enable": ["login"],
@@ -475,6 +479,18 @@ const execute = async (
     case "user demote":
       await lifecycle.revokeAdministrator({ actorId, userId: await target() });
       return { administrator: false };
+    case "user setup": {
+      const issued = await lifecycle.reissueSetupCredential({
+        actorId,
+        userId: await target(),
+      });
+      return {
+        id: issued.user.id,
+        login: issued.user.login,
+        setupCredential: issued.credential,
+        expiresAt: issued.expiresAt,
+      };
+    }
     case "user recover": {
       const issued = await lifecycle.startPasswordRecovery({
         actorId,

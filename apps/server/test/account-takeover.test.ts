@@ -245,6 +245,34 @@ test("a sign-in finished before a recovery cannot be resumed after it", async (t
   assert.equal(await follow(attacker, authorizationUrl(harness)), "login");
 });
 
+test("the management API replaces a setup credential only while setup is pending", async (t) => {
+  const harness = await start(t);
+  await bootstrap(harness);
+  const authorization = `Bearer ${await administratorToken(harness)}`;
+  const post = (path: string, payload?: object, headers: Record<string, string> = { authorization }) =>
+    harness.app.inject({
+      method: "POST",
+      url: `${harness.base}/v1/${path}`,
+      headers,
+      ...(payload === undefined ? {} : { payload }),
+    });
+  const created = await post("users", { login: "bea@example.test", displayName: "Bea" });
+  const { credential: old, user } = created.json() as { credential: string; user: { id: string } };
+
+  assert.equal((await post(`users/${user.id}/setup`, undefined, {})).statusCode, 401);
+  const reissued = await post(`users/${user.id}/setup`);
+  assert.equal(reissued.statusCode, 200, reissued.body);
+  const { credential, purpose } = reissued.json() as { credential: string; purpose: string };
+  assert.equal(purpose, "setup");
+
+  const redeem = (value: string) =>
+    post("credentials/redeem", { credential: value, password: NEW_PASSWORD }, {});
+  assert.equal((await redeem(old)).statusCode, 400);
+  const redeemed = await redeem(credential);
+  assert.equal(redeemed.statusCode, 200, redeemed.body);
+  assert.equal((await post(`users/${user.id}/setup`)).statusCode, 409);
+});
+
 test("starting a recovery ends the old password at once", async (t) => {
   const harness = await start(t);
   await bootstrap(harness);

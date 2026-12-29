@@ -17,7 +17,7 @@
   let error: unknown = $state();
   let selected: User | undefined = $state();
   let editor: "add" | "edit" | undefined = $state();
-  let transition: "disable" | "reenable" | "recovery" | "promote" | "demote" | undefined = $state();
+  let transition: "disable" | "reenable" | "setup" | "recovery" | "promote" | "demote" | undefined = $state();
   /** Undefined until the role of the selected person is known. */
   let administrator: boolean | undefined = $state();
   let roleError: unknown = $state();
@@ -29,8 +29,8 @@
   let saving = $state(false);
   let saveError: unknown = $state();
   let notice = $state("");
-  const verbs = { disable: "Disable account", reenable: "Enable account", recovery: "Issue recovery credential", promote: "Make administrator", demote: "Remove administrator" };
-  const outcomes = { disable: "Account disabled.", reenable: "Account enabled.", recovery: "Recovery credential issued.", promote: "Administrator role granted.", demote: "Administrator role removed." };
+  const verbs = { disable: "Disable account", reenable: "Enable account", setup: "Issue new setup credential", recovery: "Issue recovery credential", promote: "Make administrator", demote: "Remove administrator" };
+  const outcomes = { disable: "Account disabled.", reenable: "Account enabled.", setup: "Setup credential issued.", recovery: "Recovery credential issued.", promote: "Administrator role granted.", demote: "Administrator role removed." };
 
   async function load() {
     loading = true;
@@ -124,7 +124,7 @@
     const operation = transition;
     const path = `users/${segment(selected.id)}/${operation}`;
     try {
-      if (operation === "recovery") {
+      if (operation === "setup" || operation === "recovery") {
         const issued = await api<IssuedCredential>(path, { method: "POST" });
         if (location.href !== origin) return;
         upsert(issued.user);
@@ -167,6 +167,7 @@
       if (path.length === 3 && selected.id !== currentUserId) {
         if (path[2] === "disable" && selected.status !== "disabled") transition = "disable";
         if (path[2] === "reenable" && selected.status === "disabled") transition = "reenable";
+        if (path[2] === "setup" && selected.status === "pending-setup") transition = "setup";
         if ((path[2] === "recovery" || path[2] === "promote" || path[2] === "demote") && selected.status === "active") transition = path[2];
       }
       if (path.length === 4 && path[2] === "remove-access") removing = path[3];
@@ -192,6 +193,9 @@
         {@const change = administrator ? "demote" : "promote"}
         <button onclick={() => selected && route.go("id", selected.id, change)}>{verbs[change]}…</button>
       {/if}
+    {/if}
+    {#if selected.status === "pending-setup"}
+      <button onclick={() => selected && route.go("id", selected.id, "setup")}>{verbs.setup}…</button>
     {/if}
     {#if selected.status === "disabled"}
       <button onclick={() => selected && route.go("id", selected.id, "reenable")}>Enable account…</button>
@@ -226,6 +230,7 @@
   {:else if selected && transition}
     <Confirm label={verbs[transition]} {saving} confirm={applyTransition} cancel={back}>
       {#if transition === "disable"}<strong>{selected.displayName}</strong> will lose the ability to sign in.
+      {:else if transition === "setup"}This issues a new one-time setup credential for <strong>{selected.displayName}</strong>. Any earlier setup credential stops working immediately.
       {:else if transition === "recovery"}This issues a new one-time password recovery credential for <strong>{selected.displayName}</strong>. The current password stops working immediately.
       {:else if transition === "promote"}<strong>{selected.displayName}</strong> will be able to manage all people, applications, resources and service accounts.
       {:else if transition === "demote"}<strong>{selected.displayName}</strong> will no longer be able to use this console or the Management API.

@@ -276,6 +276,58 @@ test("allows only one concurrent setup redemption", async () => {
   await database.close();
 });
 
+test("replaces the setup credential of a person with pending setup only", async () => {
+  const database = new InMemoryIdentityDatabaseAdapter();
+  await database.initialize();
+  let clock = new Date("2026-01-01T00:00:00.000Z");
+  const options = { passwordHashing: passwordOptions, now: () => clock };
+  const authentication = createIdentityService(database, options);
+  const administrator = await authentication.bootstrapAdministrator({
+    login: "admin@example.test",
+    displayName: "Administrator",
+    password: "Correct-Horse_2026!",
+  });
+  const actorId = administrator.subject as never;
+  const lifecycle = createIdentityUserLifecycleService(database, options);
+  const login = "late@example.test";
+  const password = "Initial-Secret_2026!";
+  const first = await lifecycle.createPendingUser({ actorId, login, displayName: "Late" });
+  const userId = first.user.id;
+  const refused = (credential: string) =>
+    assert.rejects(
+      () => lifecycle.redeemCredential({ credential, password }),
+      isCode("invalid_credential"),
+    );
+
+  clock = new Date(Date.parse(first.expiresAt) + 1);
+  await refused(first.credential);
+  const second = await lifecycle.reissueSetupCredential({ actorId, userId });
+  assert.equal(second.purpose, "setup");
+  assert.equal(second.user.status, "pending-setup");
+  assert.ok(Date.parse(second.expiresAt) > clock.getTime());
+
+  // A credential that has not expired ends too.
+  const third = await lifecycle.reissueSetupCredential({ actorId, userId });
+  await refused(second.credential);
+  const redeemed = await lifecycle.redeemCredential({ credential: third.credential, password });
+  assert.equal(redeemed.status, "active");
+  assert.equal((await authentication.authenticatePassword({ login, password })).subject, userId);
+
+  const { items } = await lifecycle.listAuditEvents(actorId, { limit: 50 });
+  const issued = items.filter(({ type }) => type === "identity.credential.issued");
+  assert.equal(issued.length, 3);
+  assert.ok(issued.every((event) => event.actorId === actorId && event.subjectId === userId));
+  assert.ok(!JSON.stringify(items).includes(third.credential));
+
+  const reissue = (actor: never) => () =>
+    lifecycle.reissueSetupCredential({ actorId: actor, userId });
+  await assert.rejects(reissue(actorId), isCode("conflict"));
+  await assert.rejects(reissue(userId as never), isCode("forbidden"));
+  await lifecycle.disableUser({ actorId, userId });
+  await assert.rejects(reissue(actorId), isCode("conflict"));
+  await database.close();
+});
+
 test("recovers a person whose account was disabled before setup was completed", async () => {
   const database = new InMemoryIdentityDatabaseAdapter();
   await database.initialize();

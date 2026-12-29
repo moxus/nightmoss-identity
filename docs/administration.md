@@ -32,6 +32,7 @@ idctl user list
 idctl user show    --login <login>
 idctl user add     --login <login> --name <display name>
 idctl user update  --login <login> [--new-login <login>] [--name <display name>]
+idctl user setup   --login <login>
 idctl user promote --login <login>
 idctl user demote  --login <login>
 idctl user recover --login <login>
@@ -82,7 +83,8 @@ when the operation fails.
 
 `idctl user add` prints a one-time setup credential. Give it to the person
 together with the address `<issuer>/setup`; there they choose their password
-([rules](security.md#defaults)).
+([rules](security.md#defaults)). If it expires or gets lost first,
+`idctl user setup` prints a new one and ends the earlier one.
 `idctl user recover` does the same for a forgotten or compromised password. The
 current password stops working immediately; redeeming the credential also removes
 the enrolled second factor. It also gives a first password to a person whose
@@ -134,6 +136,7 @@ exists for obtaining such a token.
 | `GET /v1/users/{id}` | Read an account |
 | `PATCH /v1/users/{id}` | Change `login` or `displayName`. Requires `If-Match: "<version>"`. |
 | `POST /v1/users/{id}/disable`, `/reenable` | Disable or enable a person or service account |
+| `POST /v1/users/{id}/setup` | Issue a new setup credential for a person who has not completed setup; earlier ones stop working |
 | `POST /v1/users/{id}/recovery` | Issue a recovery credential for a person; ends the current password immediately |
 | `GET`, `PUT`, `DELETE /v1/users/{id}/administrator` | Read, grant or revoke the administrator role. The last active administrator is protected. |
 | `GET /v1/users/{id}/resource-access` | Resource access of a person |

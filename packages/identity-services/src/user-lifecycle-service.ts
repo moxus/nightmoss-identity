@@ -321,6 +321,45 @@ export class IdentityUserLifecycleService {
     });
   }
 
+  /** Replaces the setup credential of a person who has not redeemed one yet. */
+  public async reissueSetupCredential(input: {
+    readonly actorId: UserId;
+    readonly userId: UserId;
+  }): Promise<IssuedIdentityCredential> {
+    const now = this.#instant();
+    return this.#transaction(async (repositories) => {
+      await requireAdministrator(repositories, input.actorId);
+      const user = await requireUser(repositories, input.userId);
+      if (user.status !== "pending-setup")
+        throw new IdentityServiceError(
+          "conflict",
+          "Only accounts with pending setup can get a new setup credential",
+        );
+      const issued = this.#credential(user, "setup", input.actorId, now);
+      // The new version makes a concurrent redemption of the old credential
+      // conflict.
+      const updated = { ...user, updatedAt: now, version: user.version + 1 };
+      await repositories.users.compareAndSet(updated, user.version);
+      await repositories.setupCredentials.revokeAllForUser(user.id, now);
+      await repositories.setupCredentials.insert(issued.stored);
+      await repositories.audit.append(
+        this.#audit(
+          "identity.credential.issued",
+          user.id,
+          now,
+          input.actorId,
+          { purpose: "setup", expiresAt: issued.stored.expiresAt },
+        ),
+      );
+      return {
+        credential: issued.raw,
+        purpose: "setup",
+        expiresAt: issued.stored.expiresAt,
+        user: view(updated),
+      };
+    });
+  }
+
   /**
    * Issues a recovery credential and ends the current password at once: it may
    * be the reason for the recovery. Until the credential is redeemed, only

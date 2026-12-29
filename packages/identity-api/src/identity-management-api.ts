@@ -723,14 +723,14 @@ export async function registerIdentityManagementApi(
       },
     });
 
-    for (const operation of ["disable", "reenable", "recovery"] as const) {
+    for (const operation of ["disable", "reenable", "setup", "recovery"] as const) {
       scope.post<{ Params: { userId: string } }>(
         `${base}/v1/users/:userId/${operation}`,
         {
           schema: {
             params: idParams,
             response: {
-              200: operation === "recovery" ? issuedSchema : userSchema,
+              200: operation === "setup" || operation === "recovery" ? issuedSchema : userSchema,
               ...errorResponses,
             },
           },
@@ -749,6 +749,11 @@ export async function registerIdentityManagementApi(
             });
           if (operation === "reenable")
             return options.users.reenableUser({
+              actorId: actor,
+              userId: target,
+            });
+          if (operation === "setup")
+            return options.users.reissueSetupCredential({
               actorId: actor,
               userId: target,
             });
