@@ -1,14 +1,14 @@
 <script lang="ts">
   import { focusHeading, sectionNavigation } from "./navigation";
   import { onMount } from "svelte";
-  import { allPages, errorMessage, formatDate, segment, type AdminRequest, type IssuedCredential, type User } from "./api";
+  import { allPages, errorMessage, segment, type AdminRequest, type IssuedCredential, type User } from "./api";
   import ResourceAccess from "./ResourceAccess.svelte";
   import PageHeader from "./PageHeader.svelte";
   import RecordList from "./RecordList.svelte";
   import StatusBadge from "./StatusBadge.svelte";
   import Confirm from "./Confirm.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
-  import Secret from "./Secret.svelte";
+  import { issued } from "./issued.svelte";
 
   const route = sectionNavigation("people");
   let { api, currentUserId }: { api: AdminRequest; currentUserId: string } = $props();
@@ -25,7 +25,6 @@
   let displayName = $state("");
   let login = $state("");
   let filter = $state("");
-  let issue: IssuedCredential | undefined = $state();
   let saving = $state(false);
   let saveError: unknown = $state();
   let notice = $state("");
@@ -100,15 +99,15 @@
         upsert(saved);
         notice = "Person updated.";
       } else {
-        const issued = await api<IssuedCredential>("users", { method: "POST", body });
+        const credential = await api<IssuedCredential>("users", { method: "POST", body });
+        issued.push({ kind: "credential", credential });
         if (location.href !== origin) return;
-        upsert(issued.user);
-        issue = issued;
+        upsert(credential.user);
         notice = "Person added.";
       }
       editor = undefined;
       if (selected) route.replace("id", selected.id);
-      if (!issue) await focusHeading();
+      if (!issued.length) await focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
     } finally {
@@ -125,10 +124,10 @@
     const path = `users/${segment(selected.id)}/${operation}`;
     try {
       if (operation === "setup" || operation === "recovery") {
-        const issued = await api<IssuedCredential>(path, { method: "POST" });
+        const credential = await api<IssuedCredential>(path, { method: "POST" });
+        issued.push({ kind: "credential", credential });
         if (location.href !== origin) return;
-        upsert(issued.user);
-        issue = issued;
+        upsert(credential.user);
       } else if (operation === "promote" || operation === "demote") {
         await api<void>(`users/${segment(selected.id)}/administrator`, { method: operation === "promote" ? "PUT" : "DELETE" });
         if (location.href !== origin) return;
@@ -142,7 +141,7 @@
       transition = undefined;
       route.replace("id", selected.id);
       notice = outcomes[operation];
-      if (!issue) await focusHeading();
+      if (!issued.length) await focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
     } finally {
@@ -159,7 +158,6 @@
     editor = undefined;
     transition = undefined;
     removing = undefined;
-    issue = undefined;
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected) {
       void loadRole(selected);
@@ -234,7 +232,7 @@
       {:else if transition === "recovery"}This issues a new one-time password recovery credential for <strong>{selected.displayName}</strong>. The current password stops working immediately.
       {:else if transition === "promote"}<strong>{selected.displayName}</strong> will be able to manage all people, applications, resources and service accounts.
       {:else if transition === "demote"}<strong>{selected.displayName}</strong> will no longer be able to use this console or the Management API.
-      {:else}<strong>{selected.displayName}</strong> will be able to sign in again.{/if}
+      {:else}<strong>{selected.displayName}</strong> will be able to sign in again with their current password. If they never set one, issue a recovery credential afterwards.{/if}
     </Confirm>
   {:else if selected}
     {#if !removing}
@@ -258,10 +256,4 @@
       id: user.id, name: user.displayName + (user.id === currentUserId ? " (you)" : ""), detail: user.login, status: user.status,
     }))} />
   </AsyncPanel>
-{/if}
-
-{#if issue}
-  <Secret title={issue.purpose === "setup" ? "Account setup credential" : "Password recovery credential"} value={issue.credential} label="One-time credential" dismiss={() => { issue = undefined; void focusHeading(); }}>
-    <p>Share the credential securely with {issue.user.displayName} and send them to <a href="../setup" target="_blank" rel="noreferrer">the account setup page</a>. It expires {formatDate(issue.expiresAt)}.</p>
-  </Secret>
 {/if}

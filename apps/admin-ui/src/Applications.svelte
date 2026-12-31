@@ -4,7 +4,7 @@
   import PageHeader from "./PageHeader.svelte";
   import RecordList from "./RecordList.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
-  import Secret from "./Secret.svelte";
+  import { issued } from "./issued.svelte";
   import Branding from "./Branding.svelte";
   import { segment, sourceLabel, type AdminRequest, type Application, type Page } from "./api";
 
@@ -27,7 +27,6 @@
   let redirectUris = $state("");
   let postLogoutRedirectUris = $state("");
   let secretPolicy: "keep" | "generate" | "public" = $state("public");
-  let issuedSecret = $state("");
   let filter = $state("");
 
   const lines = (value: string) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -97,6 +96,7 @@
       const saved = previous
         ? await api<Application>(`applications/${segment(previous.clientId)}`, { method: "PATCH", body: { ...body, version: previous.version } })
         : await api<Application>("applications", { method: "POST", body: { ...body, clientId: clientId.trim() } });
+      if (newSecret) issued.push({ kind: "client", title: "Application client secret", clientId: saved.clientId, secret: newSecret });
       if (location.href !== origin) return;
       applications = previous
         ? applications.map((item) => item.clientId === saved.clientId ? saved : item)
@@ -105,8 +105,7 @@
       selected = saved;
       editor = false;
       notice = previous ? "Application updated." : "Application added.";
-      issuedSecret = newSecret;
-      if (!issuedSecret) void focusHeading();
+      if (!issued.length) void focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
     } finally {
@@ -122,7 +121,6 @@
     saveError = undefined;
     editor = false;
     branding = undefined;
-    issuedSecret = "";
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected && path.length === 3 && path[2] === "edit" && selected.source === "managed") return edit();
     if (selected && path.length === 3 && path[2] === "branding") branding = "edit";
@@ -212,10 +210,4 @@
       id: item.clientId, name: item.name, detail: item.clientId, source: sourceLabel[item.source],
     }))} />
   </AsyncPanel>
-{/if}
-
-{#if issuedSecret}
-  <Secret title="Application client secret" value={issuedSecret} label="Client secret" dismiss={() => { issuedSecret = ""; void focusHeading(); }}>
-    <p>Store it securely with client ID <code>{selected?.clientId}</code>.</p>
-  </Secret>
 {/if}

@@ -56,12 +56,26 @@ export interface RequestOptions {
 export type AdminRequest = <T>(path: string, options?: RequestOptions) => Promise<T>;
 
 export class RequestError extends Error {
-  constructor(public readonly status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+
 export async function request<T>(path: string, options?: RequestOptions, csrfToken?: string): Promise<T> {
+  try {
+    return await send<T>(path, options, csrfToken);
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "TimeoutError")) throw error;
+    throw new Error("The server did not answer in time." +
+      (options?.method ? " The change may still have been made. Reload and check before you repeat it." : ""));
+  }
+}
+
+async function send<T>(path: string, options?: RequestOptions, csrfToken?: string): Promise<T> {
   const headers = new Headers({ Accept: "application/json" });
   if (options?.body !== undefined) headers.set("Content-Type", "application/json");
   if (options?.version !== undefined) headers.set("If-Match", `"${options.version}"`);
@@ -69,6 +83,7 @@ export async function request<T>(path: string, options?: RequestOptions, csrfTok
   const response = await fetch(path, {
     credentials: "same-origin",
     cache: "no-store",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers,
     ...(options?.method ? { method: options.method } : {}),
     ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
@@ -87,7 +102,9 @@ export async function request<T>(path: string, options?: RequestOptions, csrfTok
 
 export const segment = encodeURIComponent;
 export const formatDate = (value: string): string =>
-  new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+  }).format(new Date(value));
 export const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : "The request could not be completed.";
 

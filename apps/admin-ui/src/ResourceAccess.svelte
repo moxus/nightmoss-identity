@@ -30,6 +30,7 @@
   let saveError: unknown = $state();
   let notice = $state("");
   const available = $derived(people.filter(user => !members.includes(user.id)));
+  const openToAll = $derived.by(() => "resource" in target && mode === "all-people");
   const accessPath = (name: string) => "resources/" + segment(name) + "/access";
 
   async function load() {
@@ -74,7 +75,7 @@
       resources = resources.map(item => item.name === name ? { ...item, assigned: true } : item);
       members = [...members, id];
       person = "";
-      notice = "Access granted.";
+      notice = openToAll ? "Assignment added." : "Access granted.";
     } catch (reason) { saveError = reason; }
     finally { saving = false; }
   }
@@ -86,7 +87,7 @@
     saving = true; saveError = undefined;
     try {
       await api(accessPath(name) + "/" + segment(id), { method: "DELETE" });
-      if (location.href === origin) close("Access removed.");
+      if (location.href === origin) close(openToAll ? "Assignment removed. All active people still have access." : "Access removed.");
     } catch (reason) { saveError = reason; }
     finally { saving = false; }
   }
@@ -96,9 +97,9 @@
 {#if removing}
   <AsyncPanel {loading} {error} retry={load}>
     {#if saveError}<p class="notice error" role="alert">{errorMessage(saveError)}</p>{/if}
-    <Confirm label="Remove access" {saving} confirm={confirmRemoval} {cancel}>
+    <Confirm label={openToAll ? "Remove assignment" : "Remove access"} {saving} confirm={confirmRemoval} {cancel}>
       {#if "person" in target}This person will lose their assignment to <strong>{removing}</strong>.
-      {:else}<strong>{people.find(user => user.id === removing)?.displayName}</strong> will lose their assignment to this resource.{/if}
+      {:else}<strong>{people.find(user => user.id === removing)?.displayName}</strong> will lose their assignment to this resource.{#if openToAll} All active people keep access until it is restricted.{/if}{/if}
     </Confirm>
   </AsyncPanel>
 {:else}
@@ -147,7 +148,7 @@
         {#each people.filter(user => members.includes(user.id)) as user (user.id)}
           <li>
             <div class="record-content"><a href={"#people/id/" + segment(user.id)}>{user.displayName}</a><small>{user.login}</small></div>
-            <button disabled={saving} onclick={() => remove(user.id)}>Remove access…</button>
+            <button disabled={saving} onclick={() => remove(user.id)}>{openToAll ? "Remove assignment…" : "Remove access…"}</button>
           </li>
         {/each}
       </ul>
@@ -157,7 +158,7 @@
           <div class="picker"><label for="resource-member">Person</label><select id="resource-member" bind:value={person} disabled={saving}><option value="">Select a person</option>
             {#each available as user (user.id)}<option value={user.id}>{user.displayName} ({user.login})</option>{/each}
           </select></div>
-          <button disabled={saving || !person}>Grant access</button>
+          <button disabled={saving || !person}>{openToAll ? "Add assignment" : "Grant access"}</button>
         </form>
       {/if}
     {/if}

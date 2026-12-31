@@ -14,7 +14,7 @@
   --signal: #e4002b;
   background: var(--surface);
   color: var(--ink);
-  font: 15px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font: 16px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 #app { width: min(860px, calc(100% - 32px)); margin: 0 auto; }
 
@@ -26,9 +26,10 @@ h2 { font-size: 20px; letter-spacing: -.025em; line-height: 1.25; }
 h3 { font-size: 16px; line-height: 1.3; }
 p { margin-block: 8px 16px; color: var(--muted); max-width: 68ch; }
 a { color: var(--ink); text-underline-offset: .18em; }
-small, time { color: var(--muted); font-size: 13px; }
-code { font-size: .9em; overflow-wrap: anywhere; }
-pre { overflow: auto; font-size: 13px; }
+small, time { color: var(--muted); font-size: 14px; }
+code { font-size: .925em; overflow-wrap: anywhere; }
+small code, th code, pre code { font-size: inherit; }
+pre { overflow: auto; font-size: 14px; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, .button {
   display: inline-flex;
@@ -56,7 +57,7 @@ button:disabled { opacity: .6; cursor: default; }
 main { padding: 22px 0 48px; }
 .actions { display: flex; align-items: start; flex-wrap: wrap; gap: 8px; }
 label { display: grid; gap: 6px; font-weight: 600; }
-label .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
+label .hint { font-weight: 400; color: var(--muted); font-size: 14px; }
 input:not([type="checkbox"]), select, textarea {
   min-width: 0;
   width: 100%;

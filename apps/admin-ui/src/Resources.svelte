@@ -2,6 +2,7 @@
   import { focusHeading, sectionNavigation } from "./navigation";
   import { onMount } from "svelte";
   import ResourceAccess from "./ResourceAccess.svelte";
+  import { markEdited } from "./unsaved";
   import PageHeader from "./PageHeader.svelte";
   import RecordList from "./RecordList.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
@@ -206,7 +207,7 @@
                     <th scope="row"><code>{scope.name}</code></th>
                     <td><input type="checkbox" aria-label={'Self-registered clients may request ' + scope.name} bind:checked={scope.dynamic} /></td>
                     <td><input type="checkbox" aria-label={'Service accounts may request ' + scope.name} bind:checked={scope.machine} /></td>
-                    <td><button type="button" onclick={() => { scopes = scopes.filter((item) => item.name !== scope.name); scopeInput?.focus(); }} aria-label={'Remove ' + scope.name}>Remove</button></td>
+                    <td><button type="button" onclick={() => { markEdited(); scopes = scopes.filter((item) => item.name !== scope.name); scopeInput?.focus(); }} aria-label={'Remove ' + scope.name}>Remove</button></td>
                   </tr>
                 {/each}
               </tbody>

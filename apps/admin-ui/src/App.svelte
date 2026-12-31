@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { request, RequestError, errorMessage, type AdminRequest, type Session } from "./api";
+  import { formatDate, request, RequestError, errorMessage, type AdminRequest, type Session } from "./api";
+  import { issued } from "./issued.svelte";
   import { focusHeading } from "./navigation";
+  import { mayLeave } from "./unsaved";
+  import Secret from "./Secret.svelte";
   import PageHeader from "./PageHeader.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
   import People from "./People.svelte";
@@ -56,6 +59,7 @@
   };
 
   async function signOut() {
+    if (!mayLeave()) return;
     signingOut = true;
     logoutError = undefined;
     try {
@@ -69,6 +73,11 @@
     }
   }
 
+  function dismissIssued() {
+    issued.shift();
+    void focusHeading();
+  }
+
   async function navigate() {
     const next = readSection();
     if (next === section) return;
@@ -80,7 +89,7 @@
   onMount(() => { void authenticate(); });
 </script>
 
-<svelte:window onhashchange={navigate} />
+<svelte:window onhashchange={navigate} onbeforeunload={(event) => { if (issued.length) event.preventDefault(); }} />
 
 <a class="skip-link" href="#content" onclick={(event) => {
   event.preventDefault();
@@ -143,3 +152,16 @@
     </AsyncPanel>
   </main>
 {/if}
+
+{#each issued.slice(0, 1) as item (item)}
+  {#if item.kind === "credential"}
+    {@const { credential, expiresAt, purpose, user } = item.credential}
+    <Secret title={purpose === "setup" ? "Account setup credential" : "Password recovery credential"} value={credential} label="One-time credential" dismiss={dismissIssued}>
+      <p>Share the credential securely with {user.displayName} and send them to <a href="../setup" target="_blank" rel="noreferrer">the account setup page</a>. It expires {formatDate(expiresAt)}.</p>
+    </Secret>
+  {:else}
+    <Secret title={item.title} value={item.secret} label="Client secret" dismiss={dismissIssued}>
+      <p>Store it securely with client ID <code>{item.clientId}</code>.</p>
+    </Secret>
+  {/if}
+{/each}

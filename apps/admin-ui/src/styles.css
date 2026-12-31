@@ -1,6 +1,6 @@
 @import "@nightmoss-identity/http-kit/identity.css";
 
-/* Sizes: 13px secondary text, 12px badges and row links.
+/* Sizes: 14px secondary text, badges and row links.
    Spacing: 4, 8, 12, 16 or 20px inside a block, 32px between blocks. */
 .sr-only {
   position: absolute;
@@ -23,14 +23,14 @@
   border: 0;
   padding: 4px 0;
   min-height: 28px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 nav { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 /* The current entry keeps its weight so the other entries do not move. */
-nav a { color: var(--muted); font-size: 13px; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent; }
+nav a { color: var(--muted); font-size: 14px; font-weight: 500; text-decoration: none; border-bottom: 2px solid transparent; }
 nav a:hover, nav a[aria-current] { color: var(--ink); border-bottom-color: currentColor; }
 
 /* Page and section headers */
@@ -49,7 +49,7 @@ nav a:hover, nav a[aria-current] { color: var(--ink); border-bottom-color: curre
 .records li:first-child, .directory a:first-child { border-top: 1px solid var(--line); }
 .record-content { display: grid; flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
 .directory-records li { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto; }
-.record-meta { font-size: 12px; }
+.record-meta { font-size: 14px; }
 /* Extend the existing link across each single-action row. */
 .record-link::after { content: ""; position: absolute; inset: 0 -8px; cursor: pointer; }
 .record-link:focus-visible { outline: none; }
@@ -62,10 +62,10 @@ nav a:hover, nav a[aria-current] { color: var(--ink); border-bottom-color: curre
 
 .directory { margin-top: 12px; }
 .directory a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 16px; text-decoration: none; }
-.directory span { color: var(--muted); font-size: 13px; }
+.directory span { color: var(--muted); font-size: 14px; }
 .directory .directory-indicator { grid-area: 1 / 2 / span 2; font-size: 18px; }
 
-.badge { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; white-space: nowrap; }
 .badge::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
 .badge.disabled::before { background: var(--signal); border-radius: 0; }
 
@@ -75,7 +75,7 @@ summary { cursor: pointer; user-select: none; }
 .issuer-info summary { color: var(--muted); }
 .records.audit li { align-items: start; }
 .audit .record-content { gap: 4px; }
-.audit summary { width: fit-content; font-size: 13px; }
+.audit summary { width: fit-content; font-size: 14px; }
 .audit pre { margin: 8px 0 0; padding: 12px; background: var(--tint); white-space: pre-wrap; overflow-wrap: anywhere; }
 .more { margin-top: 16px; }
 
@@ -91,7 +91,7 @@ summary { cursor: pointer; user-select: none; }
 .table-scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; text-align: left; }
 th, td { border-bottom: 1px solid var(--line); padding: 8px 12px 8px 0; vertical-align: middle; }
-th { font-size: 13px; }
+th { font-size: 14px; }
 
 /* Forms */
 .editor { display: grid; gap: 16px; }

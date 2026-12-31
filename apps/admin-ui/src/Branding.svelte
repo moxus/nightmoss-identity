@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { errorMessage, segment, type AdminRequest, type Branding } from "./api";
+  import { markEdited } from "./unsaved";
   import AsyncPanel from "./AsyncPanel.svelte";
   import Confirm from "./Confirm.svelte";
 
@@ -54,6 +55,7 @@
   }
 
   function removeLogo() {
+    markEdited();
     logo = "";
     if (logoInput) logoInput.value = "";
   }

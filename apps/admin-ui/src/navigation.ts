@@ -1,4 +1,5 @@
 import { tick } from "svelte";
+import { forgetEdits } from "./unsaved";
 
 export async function focusHeading() {
   await tick();
@@ -26,13 +27,15 @@ export function sectionNavigation(section: string) {
     event.preventDefault();
     go(...segments);
   }
+  /** Moves on without asking, for example after a form was saved. */
   function replace(...segments: string[]) {
+    forgetEdits();
     history.replaceState(history.state, "", href(...segments));
   }
   function up(...segments: string[]) {
     if (history.state?.parent === href(...segments)) history.back();
     else {
-      replace(...segments);
+      history.replaceState(history.state, "", href(...segments));
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   }

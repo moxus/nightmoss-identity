@@ -7,7 +7,7 @@
   import StatusBadge from "./StatusBadge.svelte";
   import Confirm from "./Confirm.svelte";
   import AsyncPanel from "./AsyncPanel.svelte";
-  import Secret from "./Secret.svelte";
+  import { issued } from "./issued.svelte";
 
   const route = sectionNavigation("service-accounts");
   let { api }: { api: AdminRequest } = $props();
@@ -31,7 +31,6 @@
   let saving = $state(false);
   let saveError: unknown = $state();
   let notice = $state("");
-  let issue: IssuedClient | undefined = $state();
   let filter = $state("");
   const verbs = { disable: "Disable account", reenable: "Enable account" };
 
@@ -116,12 +115,12 @@
         notice = "Service account added.";
       } else if (selected && resource && scopes.length > 0) {
         const clientName = name.trim();
-        const issued = await api<IssuedClient>(`service-accounts/${segment(selected.id)}/clients`, {
+        const client = await api<IssuedClient>(`service-accounts/${segment(selected.id)}/clients`, {
           method: "POST", body: { clientName, resource: resource.name, scopes: $state.snapshot(scopes) },
         });
+        issued.push({ kind: "client", title: "Client secret", clientId: client.clientId, secret: client.clientSecret });
         if (location.href !== origin) return;
-        issue = issued;
-        clients = [...clients, { clientName, clientId: issue.clientId, resource: issue.resource, scopes: issue.scopes }];
+        clients = [...clients, { clientName, clientId: client.clientId, resource: client.resource, scopes: client.scopes }];
         editor = undefined;
         route.replace("id", selected.id);
         notice = "Client added.";
@@ -148,9 +147,9 @@
     const id = action.client.clientId;
     try {
       if (action.type === "rotate") {
-        const issued = await api<IssuedClient>(`clients/${segment(id)}/rotate-secret`, { method: "POST" });
+        const client = await api<IssuedClient>(`clients/${segment(id)}/rotate-secret`, { method: "POST" });
+        issued.push({ kind: "client", title: "Client secret", clientId: client.clientId, secret: client.clientSecret });
         if (location.href !== origin) return;
-        issue = issued;
         notice = "Client secret rotated.";
       } else {
         await api<void>(`clients/${segment(id)}/revoke`, { method: "DELETE" });
@@ -160,7 +159,7 @@
       }
       if (selected) route.replace("id", selected.id);
       action = undefined;
-      if (!issue) void focusHeading();
+      if (!issued.length) void focusHeading();
     } catch (reason) {
       if (location.href === origin) saveError = reason;
     } finally {
@@ -199,7 +198,6 @@
     editor = undefined;
     action = undefined;
     transition = undefined;
-    issue = undefined;
     if (path.length === 1 && path[0] === "new") return edit("account");
     if (selected) {
       const account = selected;
@@ -325,10 +323,4 @@
       id: account.id, name: account.displayName, detail: account.id, status: account.status,
     }))} />
   </AsyncPanel>
-{/if}
-
-{#if issue}
-  <Secret title="Client secret" value={issue.clientSecret} label="Client secret" dismiss={() => { issue = undefined; void focusHeading(); }}>
-    <p>Store it securely with client ID <code>{issue.clientId}</code>.</p>
-  </Secret>
 {/if}
