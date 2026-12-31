@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import test from "node:test";
 import type { IdentityDatabaseAdapter } from "@nightmoss-identity/identity-core";
 import { identityDatabaseAdapterContract } from "@nightmoss-identity/identity-core/testing";
@@ -47,6 +48,38 @@ if (uri) {
         await resource.client.close();
       }
     },
+  });
+  test("a server that stops answering is reported soon", { timeout: 20_000 }, async (t) => {
+    const target = new URL(uri);
+    const sockets: Socket[] = [];
+    let silent = false;
+    // Connections stay open but at some point carry no more data.
+    const proxy = createServer((client) => {
+      const server = connect(Number(target.port || 27_017), target.hostname);
+      if (!silent) client.pipe(server).pipe(client);
+      for (const socket of [client, server]) {
+        socket.on("error", () => undefined);
+        sockets.push(socket);
+      }
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const adapter = new MongoIdentityDatabaseAdapter({
+      uri: `mongodb://127.0.0.1:${(proxy.address() as AddressInfo).port}/?directConnection=true`,
+      databaseName: `identity_test_${crypto.randomUUID().replaceAll("-", "_")}`,
+      socketTimeoutMs: 1_000,
+    });
+    t.after(async () => {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      await adapter.close();
+    });
+    await adapter.initialize();
+    await adapter.reads.users.list({ limit: 1 });
+    silent = true;
+    for (const socket of sockets) socket.unpipe();
+    const started = Date.now();
+    await assert.rejects(adapter.reads.users.list({ limit: 1 }));
+    assert.ok(Date.now() - started < 10_000);
   });
 } else {
   test(

@@ -32,6 +32,12 @@ export interface MongoIdentityDatabaseOptions {
   readonly client?: MongoClient;
   readonly collectionPrefix?: string;
   readonly serverSelectionTimeoutMs?: number;
+  /**
+   * How long an established connection may stay silent, so that a server that
+   * stopped answering is reported. Default 10 seconds unless `uri` sets
+   * `socketTimeoutMS`.
+   */
+  readonly socketTimeoutMs?: number;
 }
 const logical = [
   "users",
@@ -65,6 +71,10 @@ export class MongoIdentityDatabaseAdapter implements IdentityDatabaseAdapter {
       if (!options.uri) throw new TypeError("uri or client is required");
       this.#client = new MongoClient(options.uri, {
         serverSelectionTimeoutMS: options.serverSelectionTimeoutMs ?? 5000,
+        ...(options.socketTimeoutMs === undefined && /[?&]socketTimeoutMS=/iu.test(options.uri)
+          ? {}
+          : { socketTimeoutMS: options.socketTimeoutMs ?? 10_000 }),
+        ...(/[?&]connectTimeoutMS=/iu.test(options.uri) ? {} : { connectTimeoutMS: 5_000 }),
       });
       this.#owns = true;
     }
