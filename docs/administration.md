@@ -180,4 +180,17 @@ Service accounts cannot call the Management API.
 ## Health
 
 `GET <issuer>/health/live` and `GET <issuer>/health/ready` (the latter also at
-`/health/ready` when the issuer has a path).
+`/health/ready` when the issuer has a path). `live` answers while the process
+runs; `ready` also reads from storage and fails when storage does not answer.
+
+Nothing in this repository sends alerts. Connect your own monitoring:
+
+| Watch | Alert when |
+| --- | --- |
+| `GET <issuer>/health/ready` from outside, through the reverse proxy | It fails or takes longer than 20 seconds, for a few minutes |
+| `GET <issuer>/jwks` | It does not return at least one key; APIs then cannot validate tokens |
+| The server's JSON log on standard output | Entries with `level` 50 or higher appear |
+| `audit` entries with `event` `auth.login` and `outcome` `failure` | They rise well above the usual number; `reason` `throttled` means an account reached its limit |
+| `OIDC token grant failed` entries | One client keeps failing, for example after a secret was rotated |
+
+The [MCP gateway](mcp-gateway.md#monitoring) has no health endpoint of its own.

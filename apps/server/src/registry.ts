@@ -290,11 +290,12 @@ export class IdentityRegistry {
   public async resourceByIndicator(
     indicator: string,
   ): Promise<ResourceConfig | undefined> {
-    const record = await this.#database.reads.oauthArtifacts.findByUid(
-      RESOURCE,
-      indicator,
-    );
-    return record === null ? undefined : recordPayload<ResourceConfig>(record);
+    const { oauthArtifacts } = this.#database.reads;
+    const record = await oauthArtifacts.findByUid(RESOURCE, indicator);
+    if (record !== null) return recordPayload<ResourceConfig>(record);
+    // An earlier URL of a resource stays bound to it.
+    const name = (await oauthArtifacts.find(RESOURCE_INDICATOR, indicator))?.payload.name;
+    return typeof name === "string" ? this.resourceByName(name) : undefined;
   }
 
   public async resourceByName(

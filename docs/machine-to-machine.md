@@ -45,7 +45,8 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" https://id.example.com/token \
 { "access_token": "eyJ…", "token_type": "Bearer", "expires_in": 600, "scope": "orders:read" }
 ```
 
-- `resource` is required and must be the client's resource.
+- `resource` is required and must be the client's resource, by its current or an
+  [earlier URL](resource-servers.md#registering-the-api).
 - `scope` may be any subset of the client's scopes; asking for more fails.
 - There is no refresh token. Request a new token when the old one expires.
 - The token's `sub` is the service account, `client_id` the client, `aud` the

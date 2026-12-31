@@ -1,5 +1,6 @@
 import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PasswordCredential, UserId } from "@nightmoss-identity/identity-core";
+import { isCommonPassword } from "./common-passwords.js";
 import { IdentityServiceError } from "./errors.js";
 
 export interface PasswordHashingOptions {
@@ -90,16 +91,20 @@ export function validatePassword(password: string, login: string): void {
   const classes = [/\p{Ll}/u, /\p{Lu}/u, /\p{N}/u, /[^\p{L}\p{N}\s]/u].filter(
     (value) => value.test(password),
   ).length;
-  if (
-    classes < 3 ||
-    password
-      .normalize("NFKC")
-      .toLowerCase()
-      .includes(login.split("@")[0] ?? login)
-  )
+  const comparable = password.normalize("NFKC").toLowerCase();
+  // A name of two or three letters turns up in good passwords by chance.
+  const containsLogin = [login, login.split("@")[0] ?? login].some(
+    (name) => name.length >= 4 && comparable.includes(name),
+  );
+  if (classes < 3 || containsLogin)
     throw new IdentityServiceError(
       "weak_password",
       "Password must use at least three of lowercase, uppercase, numbers, and symbols and must not contain the login name",
+    );
+  if (isCommonPassword(password))
+    throw new IdentityServiceError(
+      "weak_password",
+      "Password is too common; use several unrelated words or a generated password",
     );
 }
 export async function hashPassword(
@@ -111,8 +116,6 @@ export async function hashPassword(
 ): Promise<PasswordCredential> {
   validatePasswordHashingOptions(options);
   const salt = random(options.saltLength);
-  if (salt.length !== options.saltLength)
-    throw new TypeError("Invalid random source");
   return {
     userId,
     algorithm: "argon2id",

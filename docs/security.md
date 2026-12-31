@@ -10,7 +10,9 @@
   authorization codes, setup and recovery credentials.
 - Passwords: Argon2id, at least 12 characters with three of lower-case letters,
   upper-case letters, digits and symbols. They must not contain the login name
-  (the part before the `@`) or start or end with a space. Sign-in is throttled
+  (or its part before the `@`, from four characters), start or end with a space,
+  or consist of common words with digits and symbols added. The rules apply when a
+  password is set; existing ones stay valid. Sign-in is throttled
   per account and per address, and changing one's own password per account.
 - Second factor: TOTP with single-use recovery codes; seeds are encrypted with
   the dedicated key in `keys/totp-key.json`. Back up this file with the database.

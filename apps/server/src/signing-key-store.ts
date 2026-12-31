@@ -41,7 +41,7 @@ export class FileSigningKeyStore implements SigningKeyStore {
       if (isFileError(error, "EEXIST"))
         throw new SigningKeyRotationError(
           "conflict",
-          "Signing-key store is being changed by another process",
+          `Signing-key store is being changed by another process. If none is running, an earlier change was interrupted: delete ${this.#lockPath} and try again`,
         );
       throw error;
     }

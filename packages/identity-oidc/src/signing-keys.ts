@@ -168,7 +168,7 @@ export class SigningKeyRotationService {
         "invalid_transition",
         "Only a staged signing key can be activated",
       );
-    const now = this.#nowValue();
+    const now = this.#now();
     if (now.getTime() - Date.parse(staged.createdAt) < this.#minimumStagingMs)
       throw new SigningKeyRotationError(
         "staging_incomplete",
@@ -201,7 +201,7 @@ export class SigningKeyRotationService {
         "invalid_transition",
         "Only a retiring signing key can be removed",
       );
-    if (this.#nowValue().getTime() < Date.parse(target.retireAfter))
+    if (this.#now().getTime() < Date.parse(target.retireAfter))
       throw new SigningKeyRotationError(
         "verification_incomplete",
         "Signing key must remain published until its verification interval ends",
@@ -248,14 +248,8 @@ export class SigningKeyRotationService {
     return next;
   }
 
-  #nowValue(): Date {
-    const now = this.#now();
-    if (Number.isNaN(now.getTime())) throw new TypeError("Invalid clock");
-    return now;
-  }
-
   #instant(): string {
-    return this.#nowValue().toISOString();
+    return this.#now().toISOString();
   }
 }
 

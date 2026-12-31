@@ -695,10 +695,7 @@ export class IdentityUserLifecycleService {
     actorId: UserId,
     createdAt: string,
   ): { readonly raw: string; readonly stored: SetupRecoveryCredential } {
-    const bytes = this.#random(this.#credentials.tokenBytes);
-    if (bytes.length !== this.#credentials.tokenBytes)
-      throw new TypeError("Invalid random source");
-    const raw = bytes.toString("base64url");
+    const raw = this.#random(this.#credentials.tokenBytes).toString("base64url");
     const ttl =
       purpose === "setup"
         ? this.#credentials.setupTtlMs
@@ -733,9 +730,7 @@ export class IdentityUserLifecycleService {
   }
 
   #instant(): string {
-    const value = this.#now();
-    if (Number.isNaN(value.getTime())) throw new TypeError("Invalid clock");
-    return value.toISOString();
+    return this.#now().toISOString();
   }
 
   #audit(

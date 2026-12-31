@@ -174,9 +174,7 @@ export class IdentityService {
     return user;
   }
   #instant(): string {
-    const value = this.#now();
-    if (Number.isNaN(value.getTime())) throw new TypeError("Invalid clock");
-    return value.toISOString();
+    return this.#now().toISOString();
   }
   #audit(
     type: string,

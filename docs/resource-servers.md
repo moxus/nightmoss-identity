@@ -33,6 +33,11 @@ audience, so a token for one API is useless at another. The provider's own
 Management API is a built-in resource (`<issuer>/v1`, audience
 `identity-management`).
 
+The resource URL can be changed later. Earlier URLs stay bound to the resource:
+clients, refresh tokens and service-account credentials that still name one keep
+working, with the resource's current audience, scopes and access rules. No other
+resource can take over an earlier URL.
+
 ## What to check
 
 1. Signature against the keys at `<issuer>/jwks` (cache them, refetch on an

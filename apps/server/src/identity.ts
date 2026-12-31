@@ -91,7 +91,6 @@ export const openDirectory = async (
     const registry = new IdentityRegistry(database, config, adminWebClient(config.issuer));
     await registry.migrateResourceAccess();
     const serviceAccounts = createServiceAccountService(database, {
-      resources: {},
       async findResource(name, repositories) {
         const resource = await registry.resourceByName(name, repositories);
         if (resource === undefined || resource.serviceAccountScopes.length === 0) return undefined;

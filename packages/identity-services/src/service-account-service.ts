@@ -44,7 +44,8 @@ export interface ManagedConfidentialClient {
 }
 
 export interface ServiceAccountServiceOptions {
-  readonly resources: Readonly<Record<string, ServiceAccountResource>>;
+  /** Fixed resources by name; optional with `findResource`. */
+  readonly resources?: Readonly<Record<string, ServiceAccountResource>>;
   readonly findResource?: (name: string, repositories: IdentityRepositories) => Promise<ServiceAccountResource | undefined>;
   readonly now?: () => Date;
   readonly randomId?: () => string;
@@ -66,7 +67,7 @@ export class ServiceAccountService {
     options: ServiceAccountServiceOptions,
   ) {
     this.#database = database;
-    this.#resources = new Map(Object.entries(options.resources));
+    this.#resources = new Map(Object.entries(options.resources ?? {}));
     this.#findResource = options.findResource;
     if (this.#resources.size === 0 && this.#findResource === undefined)
       throw new TypeError("At least one service-account resource is required");
@@ -339,15 +340,11 @@ export class ServiceAccountService {
   }
 
   #secret(): string {
-    const value = this.#random(48);
-    if (value.length !== 48) throw new TypeError("Invalid random source");
-    return value.toString("base64url");
+    return this.#random(48).toString("base64url");
   }
 
   #instant(): string {
-    const value = this.#now();
-    if (Number.isNaN(value.getTime())) throw new TypeError("Invalid clock");
-    return value.toISOString();
+    return this.#now().toISOString();
   }
 }
 

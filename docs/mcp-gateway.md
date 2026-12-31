@@ -53,6 +53,14 @@ Build the image from the repository root:
 docker build -f apps/mcp-gateway/Containerfile -t mcp-gateway .
 ```
 
+## Monitoring
+
+The gateway serves no separate health endpoint. Its protected resource metadata
+(`/.well-known/oauth-protected-resource` followed by the path of the MCP
+endpoint) answers without a token while the process runs. Whether the identity
+provider and the MCP server behind it answer shows in the log: alert on entries
+with a `failure` field.
+
 ## Configuration
 
 | Variable | Default | Meaning |

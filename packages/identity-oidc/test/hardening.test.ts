@@ -1076,3 +1076,106 @@ test("a stored token digest is not accepted as the token", async () => {
   assert.equal(await store.find("RefreshToken", digest), null);
   assert.notEqual(await inner.find("RefreshToken", digest), null);
 });
+
+test("parallel sign-in attempts share one failure budget", async (t) => {
+  let checked = 0;
+  const app = await start(t, new InMemoryOidcArtifactStore(), { loginFailureLimit: 3 }, {
+    authenticatePassword: async () => {
+      checked += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return null;
+    },
+    findAccountById: accounts.findAccountById,
+  });
+  const flows = [];
+  for (let index = 0; index < 8; index += 1) flows.push(await beginAuthorization(app));
+  const statuses = (await Promise.all(flows.map(({ cookies, loginUrl }) =>
+    signIn(app, cookies, loginUrl, { password: "guess" })))).map(({ response }) => response.statusCode);
+  assert.equal(checked, 3);
+  assert.deepEqual(statuses.sort(), [401, 401, 401, 429, 429, 429, 429, 429]);
+});
+
+test("a failing password check does not use up the failure budget", async (t) => {
+  let broken = true;
+  const app = await start(t, new InMemoryOidcArtifactStore(), { loginFailureLimit: 3 }, {
+    authenticatePassword: async (login, password) => {
+      if (broken) throw new Error("storage is unavailable");
+      return accounts.authenticatePassword(login, password);
+    },
+    findAccountById: accounts.findAccountById,
+  });
+  const { cookies, loginUrl } = await beginAuthorization(app);
+  for (let index = 0; index < 3; index += 1)
+    assert.equal((await signIn(app, cookies, loginUrl, {})).response.statusCode, 500);
+  broken = false;
+  assert.equal((await signIn(app, cookies, loginUrl, {})).response.statusCode, 303);
+});
+
+test("parallel second-factor codes share one failure budget", async (t) => {
+  let checked = 0;
+  let broken = false;
+  const app = await start(t, new InMemoryOidcArtifactStore(), {
+    secondFactor: {
+      isEnrolled: async () => true,
+      beginEnrollment: async () => assert.fail("not expected"),
+      resumeEnrollment: async () => assert.fail("not expected"),
+      confirmEnrollment: async () => null,
+      verify: async () => {
+        if (broken) throw new Error("storage is unavailable");
+        checked += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return false;
+      },
+    },
+  });
+  const { cookies, loginUrl } = await beginAuthorization(app);
+  const { response } = await signIn(app, cookies, loginUrl, {});
+  const guess = () => app.inject({
+    method: "POST",
+    url: `${loginUrl}/second-factor`,
+    headers: { cookie: cookies.header(), "content-type": "application/x-www-form-urlencoded" },
+    payload: new URLSearchParams({
+      csrf: csrf(response.body),
+      ticket: /name="ticket" value="([^"]+)"/u.exec(response.body)?.[1] ?? "",
+      code: "123456",
+    }).toString(),
+  });
+  broken = true;
+  assert.equal((await guess()).statusCode, 500);
+  broken = false;
+  const statuses = (await Promise.all(Array.from({ length: 8 }, guess))).map(({ statusCode }) => statusCode);
+  assert.equal(checked, 5);
+  assert.deepEqual(statuses.sort(), [401, 401, 401, 401, 401, 429, 429, 429]);
+});
+
+test("a sign-in that cannot continue answers with a page that says how to go on", async (t) => {
+  const app = await start(t, new InMemoryOidcArtifactStore());
+  const readable = (response: Awaited<ReturnType<FastifyInstance["inject"]>>, status: number) => {
+    assert.equal(response.statusCode, status, response.body);
+    assert.match(String(response.headers["content-type"]), /^text\/html/u);
+    assert.match(String(response.headers["content-security-policy"]), /default-src 'none'/u);
+    assert.match(response.body, /return to the application and sign in again/iu);
+  };
+  const { cookies, loginUrl } = await beginAuthorization(app);
+  readable(await app.inject({ url: loginUrl }), 400);
+  readable(await app.inject({ url: `${loginUrl}/abort` }), 400);
+  const post = (step: string, fields: Record<string, string>) => app.inject({
+    method: "POST",
+    url: loginUrl + step,
+    headers: { cookie: cookies.header(), "content-type": "application/x-www-form-urlencoded" },
+    payload: new URLSearchParams(fields).toString(),
+  });
+  for (const step of ["/login", "/second-factor", "/confirm"]) {
+    const stale = await post(step, { csrf: "stale" });
+    readable(stale, 403);
+    assert.ok(stale.body.includes(`href="${loginUrl}"`), stale.body);
+  }
+  const page = await app.inject({ url: loginUrl, headers: { cookie: cookies.header() } });
+  cookies.take(page.headers["set-cookie"]);
+  readable(await post("/confirm", { csrf: csrf(page.body) }), 400);
+  readable(await post("/second-factor", { csrf: csrf(page.body) }), 400);
+  let limited = await post("/login", { csrf: "stale" });
+  for (let index = 0; index < 12 && limited.statusCode !== 429; index += 1)
+    limited = await post("/login", { csrf: "stale" });
+  readable(limited, 429);
+});

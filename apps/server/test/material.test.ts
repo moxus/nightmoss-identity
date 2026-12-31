@@ -4,6 +4,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadIdentityMaterial } from "../src/material.js";
+import { FileSigningKeyStore } from "../src/signing-key-store.js";
 import { temporaryDirectory } from "./support.js";
 
 test("upgrading preserves the TOTP key across subsequent CSRF rotations", async (t) => {
@@ -20,4 +21,18 @@ test("upgrading preserves the TOTP key across subsequent CSRF rotations", async 
   await writeFile(secretsPath, JSON.stringify({ ...legacy, csrfKey: randomKey() }));
   assert.deepEqual((await loadIdentityMaterial(input)).totpEncryptionKey, expected);
   assert.equal((await readFile(secretsPath, "utf8")).includes(legacy.csrfKey), false);
+});
+
+test("a lock left by an interrupted key change names the file to delete", async (t) => {
+  const keysDirectory = await temporaryDirectory(t);
+  await loadIdentityMaterial({ keysDirectory, signingKeyStagingSeconds: 300, signingKeyVerificationSeconds: 3600 });
+  const path = join(keysDirectory, "signing-key-ring.json");
+  const store = new FileSigningKeyStore(path);
+  const ring = await store.load();
+  assert.ok(ring);
+  await writeFile(`${path}.lock`, "");
+  await assert.rejects(store.compareAndSet(ring, ring.version), (error: Error) => {
+    assert.ok(error.message.includes(`delete ${path}.lock`), error.message);
+    return true;
+  });
 });

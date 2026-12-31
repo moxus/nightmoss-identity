@@ -47,6 +47,22 @@ export const errorPage = (input: {
   ${input.description === undefined ? "" : `<p class="detail">${escapeHtml(input.description)}</p>`}`,
   );
 
+/** Shown when a sign-in step cannot continue; always says how to go on. */
+export const signInStoppedPage = (input: {
+  readonly message: string;
+  readonly retryUrl?: string;
+}): string =>
+  layout(
+    "Sign-in stopped",
+    `
+  <h1>Sign-in stopped</h1>
+  <p class="error" role="alert">${escapeHtml(input.message)}</p>
+  ${input.retryUrl === undefined
+    ? ""
+    : `<p><a href="${escapeHtml(input.retryUrl)}">Continue this sign-in</a></p>`}
+  <p>${input.retryUrl === undefined ? "Return" : "If that does not work, return"} to the application and sign in again.</p>`,
+  );
+
 export const loginPage = (input: {
   readonly branding?: LoginBranding | undefined;
   readonly action: string;

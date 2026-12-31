@@ -355,3 +355,73 @@ test("only built-in administration clients can authorize the management resource
   assert.equal(result.statusCode, 303, result.body);
   assert.equal(new URL(String(result.headers.location)).searchParams.get("error"), "invalid_target");
 });
+
+test("credentials and grants survive a new resource URL", async (t) => {
+  const harness = await start(t);
+  await bootstrap(harness);
+  const admin = await administratorToken(harness);
+  await assignTestResource(harness, "orders");
+  const { client, authorization } = await createMachineClient(harness, admin, ["orders:read"]);
+  const credentials = client.json() as { clientId: string; clientSecret: string };
+  const person = await signIn(harness, {
+    clientId: "orders-spa",
+    redirectUri: "https://orders.example.test/callback",
+    scope: "openid offline_access orders:read",
+    resource: ORDERS,
+  });
+
+  const moved = "https://orders.example.test/v2";
+  const change = async (values: Record<string, unknown>) => {
+    const { items } = (await harness.app.inject({
+      url: `${harness.base}/v1/resources`, headers: { authorization },
+    })).json() as { items: { name: string; version: number }[] };
+    const response = await harness.app.inject({
+      method: "PATCH",
+      url: `${harness.base}/v1/resources/orders`,
+      headers: { authorization },
+      payload: { ...values, version: items.find(({ name }) => name === "orders")?.version },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+  };
+  await change({ resource: moved });
+
+  const validator = await ordersValidator(harness);
+  for (const resource of [ORDERS, moved]) {
+    const issued = await clientCredentials(harness, credentials, { resource, scope: "orders:read" });
+    assert.equal(issued.statusCode, 200, `${resource}: ${issued.body}`);
+    const principal = await validator.validate(String((issued.json() as Record<string, string>).access_token));
+    assert.deepEqual(principal.scopes, ["orders:read"]);
+  }
+  const refresh = (token: string) => harness.app.inject({
+    method: "POST",
+    url: `${harness.base}/token`,
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    payload: new URLSearchParams({
+      grant_type: "refresh_token", client_id: "orders-spa", refresh_token: token, resource: ORDERS,
+    }).toString(),
+  });
+  const refreshed = await refresh(String(person.refresh_token));
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+
+  // An earlier URL carries no more rights than the resource has now.
+  const { items } = (await harness.app.inject({
+    url: `${harness.base}/v1/users`, headers: { authorization },
+  })).json() as { items: { id: string; login: string }[] };
+  const id = items.find(({ login }) => login === ADMIN.login)?.id;
+  const removed = await harness.app.inject({
+    method: "DELETE", url: `${harness.base}/v1/resources/orders/access/${id}`, headers: { authorization },
+  });
+  assert.ok(removed.statusCode < 300, removed.body);
+  assert.equal((await refresh((refreshed.json() as Record<string, string>).refresh_token!)).statusCode, 400);
+  await change({ serviceAccountScopes: [] });
+  for (const resource of [ORDERS, moved])
+    assert.equal((await clientCredentials(harness, credentials, { resource, scope: "orders:read" })).statusCode, 400);
+
+  // It also does not open any other resource.
+  const other = await harness.app.inject({
+    method: "POST", url: `${harness.base}/v1/resources`, headers: { authorization },
+    payload: { name: "stock", resource: "https://stock.example.test", audience: "stock", scopes: ["orders:read"], serviceAccountScopes: ["orders:read"] },
+  });
+  assert.equal(other.statusCode, 201, other.body);
+  assert.equal((await clientCredentials(harness, credentials, { resource: "https://stock.example.test", scope: "orders:read" })).statusCode, 400);
+});

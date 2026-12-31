@@ -28,6 +28,7 @@ import {
   secondFactorEnrollmentPage,
   secondFactorPage,
   signedOutPage,
+  signInStoppedPage,
   throttledPage,
 } from "./html.js";
 import {
@@ -584,6 +585,10 @@ const readSecondFactorTicket = (
   }
 };
 
+const STALE_FORM = "This page is out of date, for example because another sign-in was started in this browser.";
+const UNEXPECTED_STEP = "This step does not belong to the current sign-in.";
+const CHANGED_ACCOUNT = "The account changed while you were signing in.";
+
 const csrfToken = (key: string, uid: string, cookie: string): string =>
   createHmac("sha256", key)
     .update(uid)
@@ -992,9 +997,13 @@ export const createIdentityOidcRuntime = (
           let grantable = resource.scopes;
           if ((client?.grantTypes ?? []).includes("client_credentials")) {
             const serviceAccountId = managedServiceAccountId(client);
+            // A resource keeps its earlier URLs, so the credential and the
+            // request may name the same resource differently.
+            const bound = client?.["allowed_resource"];
             if (
               serviceAccountId === undefined ||
-              client?.["allowed_resource"] !== indicator
+              typeof bound !== "string" ||
+              (bound !== indicator && (await findResource(bound))?.resource !== resource.resource)
             )
               throw new errors.InvalidTarget();
             grantable = (resource.serviceAccountScopes ?? resource.scopes)
@@ -1362,6 +1371,36 @@ export const createIdentityOidcRuntime = (
           });
         }
 
+        /** Ends a sign-in step for a person, who sees the answer in a browser. */
+        const stopSignIn = (
+          reply: FastifyReply,
+          status: number,
+          message: string,
+          uid?: string,
+        ) =>
+          reply
+            .headers(securityHeaders(options.issuer))
+            .type("text/html; charset=utf-8")
+            .code(status)
+            .send(
+              signInStoppedPage({
+                message,
+                ...(uid === undefined
+                  ? {}
+                  : { retryUrl: `${interactionRoot}/${encodeURIComponent(uid)}` }),
+              }),
+            );
+        scope.setErrorHandler((error, request, reply) => {
+          if (error instanceof errors.SessionNotFound)
+            return stopSignIn(reply, error.statusCode, "This sign-in has expired or was already completed.");
+          if (
+            (error as { readonly statusCode?: number }).statusCode === 429 &&
+            request.routeOptions.url?.startsWith(interactionRoot)
+          )
+            return stopSignIn(reply, 429, "There were too many attempts. Wait a minute before the next one.");
+          throw error;
+        });
+
         scope.get(`${interactionRoot}/:uid`, async (request, reply) => {
           const details = (await provider.interactionDetails(
             request.raw,
@@ -1370,7 +1409,7 @@ export const createIdentityOidcRuntime = (
           const branding = await loginBranding(details.params.client_id);
           const client = await provider.Client.find(details.params.client_id);
           if (client === undefined)
-            return reply.code(400).send("Unknown client");
+            return stopSignIn(reply, 400, "The application is no longer registered.");
           const clientName =
             typeof client.clientName === "string"
               ? client.clientName
@@ -1454,7 +1493,7 @@ export const createIdentityOidcRuntime = (
               }),
             );
           }
-          return reply.code(400).send("Unsupported authorization interaction");
+          return stopSignIn(reply, 400, UNEXPECTED_STEP);
         });
 
         const auditBase = (request: FastifyRequest, startedAt: bigint) => ({
@@ -1481,7 +1520,7 @@ export const createIdentityOidcRuntime = (
         ): Promise<void> => {
           const account = await accounts.findAccountById(accountId);
           if (account?.status !== "active" || (account.authenticationVersion ?? 0) !== (authenticationVersion ?? 0)) {
-            await reply.headers(securityHeaders(options.issuer)).code(400).send("Sign-in has changed. Start again.");
+            await stopSignIn(reply, 400, CHANGED_ACCOUNT);
             return;
           }
           emitAudit(options.audit, {
@@ -1543,10 +1582,7 @@ export const createIdentityOidcRuntime = (
                 durationMs:
                   Number(process.hrtime.bigint() - startedAt) / 1_000_000,
               });
-              return reply
-                .headers(securityHeaders(options.issuer))
-                .code(403)
-                .send("Invalid form token");
+              return stopSignIn(reply, 403, STALE_FORM, uid);
             }
             const details = (await provider.interactionDetails(
               request.raw,
@@ -1554,13 +1590,14 @@ export const createIdentityOidcRuntime = (
             )) as unknown as InteractionDetails;
             const branding = await loginBranding(details.params.client_id);
             if (details.prompt.name !== "login")
-              return reply.code(400).send("Login is not expected");
+              return stopSignIn(reply, 400, UNEXPECTED_STEP, uid);
             const login = stringField(values.login);
             const cookie = request.headers.cookie ?? "";
+            const attempts = loginKey(login);
             // Too many failures for this account: refuse without looking at
             // the password, unless this browser signed in to it before.
             if (
-              passwordFailures.blocked(loginKey(login)) &&
+              passwordFailures.blocked(attempts) &&
               !await isKnownDevice(accounts, options.csrfKey, login, cookieValue(cookie, KNOWN_DEVICE_COOKIE))
             ) {
               emitAudit(options.audit, {
@@ -1574,12 +1611,20 @@ export const createIdentityOidcRuntime = (
                 .code(429)
                 .send(throttledPage(branding));
             }
-            const account = await accounts.authenticatePassword(
-              login,
-              stringField(values.password),
-            );
+            // Counted before the outcome is known and taken back when the
+            // check itself fails.
+            passwordFailures.fail(attempts);
+            let account;
+            try {
+              account = await accounts.authenticatePassword(
+                login,
+                stringField(values.password),
+              );
+            } catch (error) {
+              passwordFailures.forgive(attempts);
+              throw error;
+            }
             if (account === null || account.status !== "active") {
-              passwordFailures.fail(loginKey(login));
               emitAudit(options.audit, {
                 event: "auth.login",
                 outcome: "failure",
@@ -1619,7 +1664,7 @@ export const createIdentityOidcRuntime = (
                   }),
                 );
             }
-            passwordFailures.clear(loginKey(login));
+            passwordFailures.clear(attempts);
             const secondFactor = options.secondFactor;
             if (secondFactor !== undefined) {
               const proof = { accountId: account.id, login, authenticationVersion: account.authenticationVersion ?? 0 };
@@ -1677,10 +1722,7 @@ export const createIdentityOidcRuntime = (
           const values = body(request.body);
           const cookie = request.headers.cookie ?? "";
           if (!validCsrf(options.csrfKey, uid, cookie, values.csrf)) {
-            await reply
-              .headers(securityHeaders(options.issuer))
-              .code(403)
-              .send("Invalid form token");
+            await stopSignIn(reply, 403, STALE_FORM, uid);
             return null;
           }
           const details = (await provider.interactionDetails(
@@ -1702,10 +1744,7 @@ export const createIdentityOidcRuntime = (
             (account.authenticationVersion ?? 0) !== proof.authenticationVersion ||
             options.secondFactor === undefined
           ) {
-            await reply
-              .headers(securityHeaders(options.issuer))
-              .code(400)
-              .send("Sign-in step is not expected; start again");
+            await stopSignIn(reply, 400, UNEXPECTED_STEP, uid);
             return null;
           }
           return {
@@ -1741,13 +1780,13 @@ export const createIdentityOidcRuntime = (
             const { accountId, login } = step.proof;
             const account = await accounts.findAccountById(accountId);
             if (account?.status !== "active" || options.requireSecondFactor || await step.secondFactor.isEnrolled(accountId))
-              return reply.headers(step.headers).code(400).send("Sign-in has changed. Start again.");
+              return stopSignIn(reply, 400, CHANGED_ACCOUNT, step.uid);
             const choice = body(request.body).choice;
             if (choice === "continue") {
               await finishLogin(request, reply, accountId, login, step.proof.authenticationVersion, ["pwd"], startedAt);
               return;
             }
-            if (choice !== "enroll") return reply.headers(step.headers).code(400).send("Invalid choice");
+            if (choice !== "enroll") return stopSignIn(reply, 400, UNEXPECTED_STEP, step.uid);
             const setup = await step.secondFactor.beginEnrollment(accountId, login, step.proof.authenticationVersion);
             return reply.headers(step.headers).type("text/html; charset=utf-8").send(
               secondFactorEnrollmentPage({
@@ -1779,8 +1818,17 @@ export const createIdentityOidcRuntime = (
             if (step === null) return reply;
             const { accountId, login } = step.proof;
             const blocked = secondFactorFailures.blocked(accountId);
-            if (blocked || !(await step.secondFactor.verify(accountId, step.code))) {
-              if (!blocked) secondFactorFailures.fail(accountId);
+            let verified = false;
+            if (!blocked) {
+              secondFactorFailures.fail(accountId);
+              try {
+                verified = await step.secondFactor.verify(accountId, step.code);
+              } catch (error) {
+                secondFactorFailures.forgive(accountId);
+                throw error;
+              }
+            }
+            if (!verified) {
               emitAudit(options.audit, {
                 ...auditBase(request, startedAt),
                 outcome: "failure",
@@ -1815,15 +1863,9 @@ export const createIdentityOidcRuntime = (
             const { enrollment, ...proof } = step.proof;
             const { accountId, login, authenticationVersion } = proof;
             if (enrollment === undefined)
-              return reply
-                .headers(step.headers)
-                .code(400)
-                .send("Sign-in step is not expected; start again");
+              return stopSignIn(reply, 400, UNEXPECTED_STEP, step.uid);
             if (await step.secondFactor.isEnrolled(accountId))
-              return reply
-                .headers(step.headers)
-                .code(400)
-                .send("Two-step verification is already set up");
+              return stopSignIn(reply, 400, "Two-step verification is already set up for this account.", step.uid);
             const codes = await step.secondFactor.confirmEnrollment(
               accountId,
               enrollment,
@@ -1899,10 +1941,7 @@ export const createIdentityOidcRuntime = (
                 values.csrf,
               )
             ) {
-              return reply
-                .headers(securityHeaders(options.issuer))
-                .code(403)
-                .send("Invalid form token");
+              return stopSignIn(reply, 403, STALE_FORM, uid);
             }
             const details = (await provider.interactionDetails(
               request.raw,
@@ -1912,7 +1951,7 @@ export const createIdentityOidcRuntime = (
               details.prompt.name !== "consent" ||
               details.session?.accountId === undefined
             ) {
-              return reply.code(400).send("Consent is not expected");
+              return stopSignIn(reply, 400, UNEXPECTED_STEP, uid);
             }
             if (!await consentPermitted(details)) return denyResource(request, reply);
             const extended = provider as ProviderWithGrant;
@@ -1924,9 +1963,7 @@ export const createIdentityOidcRuntime = (
                   })
                 : await extended.Grant.find(details.grantId);
             if (grant === undefined)
-              return reply
-                .code(400)
-                .send("Authorization grant no longer exists");
+              return stopSignIn(reply, 400, "The earlier permission for this application no longer exists.");
             const missing = details.prompt.details;
             if (missing.missingOIDCScope !== undefined) {
               grant.addOIDCScope(missing.missingOIDCScope.join(" "));
@@ -1952,6 +1989,8 @@ export const createIdentityOidcRuntime = (
         );
 
         scope.get(`${interactionRoot}/:uid/abort`, async (request, reply) => {
+          // Fails while the reply can still be answered.
+          await provider.interactionDetails(request.raw, reply.raw);
           const result: InteractionResults = {
             error: "access_denied",
             error_description: "The resource owner denied the request",
