@@ -945,6 +945,32 @@ export const createIdentityOidcRuntime = (
     },
   ));
 
+  const hasSelection = (grant: unknown): boolean =>
+    ((grant as { readonly rar?: readonly unknown[] } | undefined)?.rar ?? []).length > 0;
+  /**
+   * A limited connection must not become an unlimited one because an
+   * administrator turned the selection off for its resource.
+   */
+  const refuseDroppedSelection = async (
+    rar: readonly AuthorizationDetail[] | undefined,
+    indicators: readonly string[],
+  ): Promise<void> => {
+    if (rar === undefined || rar.length === 0) return;
+    const open = new Set<string>();
+    for (const indicator of indicators) {
+      const resource = await findResource(indicator);
+      if (resource !== undefined && resource.authorizationDetails === undefined)
+        open.add(resource.resource);
+    }
+    for (const { locations } of rar)
+      for (const location of locations)
+        // The stored location may be an earlier URL of the resource.
+        if (open.has((await findResource(location))?.resource ?? location))
+          throw new errors.InvalidGrant(
+            "This connection was limited to a selection its resource no longer offers",
+          );
+  };
+
   /**
    * Runs before a code or refresh token is spent: tokens for a resource that
    * needs a selection require one, and a request can only narrow it.
@@ -960,7 +986,9 @@ export const createIdentityOidcRuntime = (
       refuseDuplicates(requested);
     }
     const wanted = [params.resource ?? []].flat();
-    const resources = await selectableResources(wanted.length > 0 ? wanted : granted);
+    const indicators = wanted.length > 0 ? wanted : granted;
+    await refuseDroppedSelection(token.rar, indicators);
+    const resources = await selectableResources(indicators);
     if (requested !== undefined) narrowDetails(token.rar ?? [], requested);
     for (const resource of resources) {
       if (detailsForResource(token.rar, resource).length === 0)
@@ -974,7 +1002,10 @@ export const createIdentityOidcRuntime = (
   ): Promise<readonly AuthorizationDetail[] | undefined> => {
     const ctx = rawContext as DetailsContext;
     const resource = await findResource(resourceServer.identifier());
-    if (resource?.authorizationDetails === undefined) return undefined;
+    if (resource?.authorizationDetails === undefined) {
+      await refuseDroppedSelection(ctx.oidc.entities.Grant?.rar, [resourceServer.identifier()]);
+      return undefined;
+    }
     const details = detailsForResource(
       narrowDetails(
         ctx.oidc.entities.Grant?.rar ?? [],
@@ -1086,9 +1117,12 @@ export const createIdentityOidcRuntime = (
         ((await selectableResources(requestedResources(ctx))).length > 0
           ? undefined
           : ctx.oidc.session?.grantIdFor(ctx.oidc.client.clientId));
-      return grantId === undefined
+      if (grantId === undefined) return undefined;
+      const grant = await ctx.oidc.provider.Grant.find(grantId);
+      // A later sign-in never continues a connection limited to a selection.
+      return confirmed === undefined && hasSelection(grant)
         ? undefined
-        : ctx.oidc.provider.Grant.find(grantId);
+        : grant;
     },
     // By default a refresh token without offline_access ends with the browser
     // session, and when the same application connects again. Connections with

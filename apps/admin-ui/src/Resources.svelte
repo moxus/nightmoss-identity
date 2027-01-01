@@ -41,7 +41,7 @@
     if ((audience.trim() || url.trim()) !== selected.audience)
       lines.push("Change the token audience to " + (audience.trim() || url.trim()));
     const details = selected.authorizationDetails;
-    if (!selecting && details) lines.push("Stop asking people to select what a connection may access");
+    if (!selecting && details) lines.push("Stop asking people to select what a connection may access. Existing connections must sign in again");
     if (selecting && !details) lines.push("Ask people to select what each connection may access. Existing connections must sign in again");
     if (selecting && details && detailsType.trim() !== details.type)
       lines.push("Change the details type to " + detailsType.trim() + ". Existing connections must sign in again");

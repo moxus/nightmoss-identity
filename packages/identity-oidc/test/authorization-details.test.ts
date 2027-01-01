@@ -585,9 +585,47 @@ test("connections made before a resource required a selection get no more tokens
   );
   assert.match(response.body, /checked> <span>Home/u);
 
-  current = { ...current };
-  delete (current as { authorizationDetails?: unknown }).authorizationDetails;
-  assert.deepEqual(await types(), []);
+});
+
+test("turning the selection off ends limited connections instead of widening them", async (t) => {
+  let current = notes;
+  let moved = false;
+  const { app } = await start(t, {
+    extra: {
+      resources: [plain],
+      findManagedResource: async (indicator) =>
+        indicator === API || (moved && indicator === current.resource) ? current : undefined,
+      listManagedResources: async () => [current],
+    },
+  });
+  const page = browser(app);
+  const limited = await exchange(app, await connectCode(page, { "folder-1": "read" }));
+  assert.equal(limited.statusCode, 200, limited.body);
+  const pending = await connectCode(page, { "folder-2": "read" });
+
+  const { authorizationDetails: _off, ...open } = notes;
+  current = open;
+  for (const change of [
+    () => undefined,
+    // Earlier URLs stay bound to the resource.
+    () => { current = { ...open, resource: "https://new.example.test/mcp" }; moved = true; },
+  ]) {
+    change();
+    for (const resource of [API, current.resource]) {
+      const refused = await refresh(app, limited.json().refresh_token, { resource });
+      assert.equal(refused.json().error, "invalid_grant", refused.body);
+      assert.equal(refused.json().access_token, undefined);
+    }
+  }
+  assert.equal((await exchange(app, pending)).json().error, "invalid_grant");
+
+  // The same browser is asked again and gets a connection of its own.
+  current = open;
+  const { response } = await openConsent(page, authorizationUrl());
+  assert.match(response.body, /name="csrf"/u);
+  current = notes;
+  const back = await refresh(app, limited.json().refresh_token);
+  assert.equal(back.statusCode, 200, back.body);
 });
 
 test("a token carries only the details of its own resource", async (t) => {

@@ -188,9 +188,10 @@ that one token; asking for more fails with `invalid_authorization_details`.
 ### Changing it later
 
 A connection keeps its selection until it ends; to change it, connect again.
-Turning the selection on, or changing the type or the resource URL, ends the
-existing connections to this resource at their next refresh: a stored selection
-never applies to something else. Machine clients get no tokens for such a
+Turning the selection on or off, or changing the type or the resource URL, ends
+the existing connections to this resource at their next refresh: a stored
+selection never applies to something else, and a limited connection never
+becomes an unlimited one. Machine clients get no tokens for such a
 resource.
 
 ## Revocation
