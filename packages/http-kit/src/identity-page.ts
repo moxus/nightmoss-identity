@@ -40,6 +40,11 @@ export function identityPage(title: string, body: string, branding?: LoginBrandi
     .codes { columns: 2; padding-left: 1.3rem; }
     .qr { display: block; width: 100%; max-width: 15rem; margin-block: 16px; }
     .setup-key { user-select: all; -webkit-user-select: all; } .setup-key span { display: inline-block; margin-right: .5em; }
+    .choices { display: grid; gap: 8px; margin: 0; padding: 12px 16px; border: 1px solid var(--line); }
+    .choice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
+    .choice label { display: flex; align-items: center; gap: 10px; flex: 1 1 12rem; min-height: 44px; }
+    .choice input[type="checkbox"] { flex: none; width: 20px; height: 20px; margin: 0; }
+    .choice select { width: auto; }
     details { margin-block: 16px; } summary { cursor: pointer; }
   </style>
 </head><body><div id="app">

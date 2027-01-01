@@ -17,8 +17,14 @@ export {
 } from "./registration.js";
 export { DEFAULT_NATIVE_REDIRECT_SCHEMES, permitsRedirect } from "./redirects.js";
 export { createIdentityOidcRuntime } from "./provider.js";
+export {
+  AUTHORIZATION_OPTIONS_SCOPE,
+  authorizationDetailsProblem,
+} from "./authorization-details.js";
 export { hashClientSecret, isHashedClientSecret } from "./secrets.js";
 export type {
+  AuthorizationDetail,
+  AuthorizationDetailsConfiguration,
   IdentityAccount,
   IdentityAccountDirectory,
   IdentityClientRegistrationAuditEvent,

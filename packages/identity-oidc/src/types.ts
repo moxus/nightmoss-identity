@@ -93,6 +93,28 @@ export interface OidcArtifactStore {
   deleteExpired?(before: Date): Promise<number>;
 }
 
+/**
+ * RFC 9396: lets people choose, per connection, which entries of a resource an
+ * application may use.
+ */
+export interface AuthorizationDetailsConfiguration {
+  /** The `type` the resource expects in `authorization_details`. */
+  readonly type: string;
+  /**
+   * Where the resource lists the entries an account may pass on. Identity
+   * calls it with a token that is valid for this URL only.
+   */
+  readonly optionsUrl: string;
+}
+
+/** One selected entry, in the exact form tokens carry it. */
+export interface AuthorizationDetail {
+  readonly type: string;
+  readonly locations: readonly string[];
+  readonly identifier: string;
+  readonly actions: readonly string[];
+}
+
 export interface IdentityResourceServer {
   /** Operator-provided name and permission descriptions shown during consent. */
   readonly name?: string;
@@ -112,6 +134,11 @@ export interface IdentityResourceServer {
    * the resource unless it opts in here.
    */
   readonly dynamicClientScopes?: readonly string[];
+  /**
+   * With this set, every connection to the resource needs its own selection on
+   * the consent page, and no token is issued without one.
+   */
+  readonly authorizationDetails?: AuthorizationDetailsConfiguration;
 }
 
 export interface IdentityOidcOptions {
@@ -175,6 +202,8 @@ export interface IdentityOidcOptions {
   readonly unusedDynamicClientTtlSeconds?: number;
   /** Injectable for deterministic CIMD tests and controlled outbound policy. */
   readonly fetch?: typeof globalThis.fetch;
+  /** Reads the authorization options of resources. Injectable for tests. */
+  readonly authorizationOptionsFetch?: typeof globalThis.fetch;
   readonly secureCookies?: boolean;
   readonly audit?: (event: IdentityOidcAuditEvent) => void;
 }

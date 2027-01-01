@@ -1,3 +1,15 @@
+diff --git a/lib/consts/client_attributes.js b/lib/consts/client_attributes.js
+index bf7199af63928f6a1a2127a901917e74290c7e47..3be405585800c70366dd204a7707edc12eb7b749 100644
+--- a/lib/consts/client_attributes.js
++++ b/lib/consts/client_attributes.js
+@@ -44,7 +44,6 @@ const DEFAULTS = {
+   subject_type: 'public',
+   tls_client_certificate_bound_access_tokens: false,
+   token_endpoint_auth_method: 'client_secret_basic',
+-  authorization_details_types: [],
+ };
+ 
+ const REQUIRED = [
 diff --git a/lib/helpers/client_id_metadata_document.js b/lib/helpers/client_id_metadata_document.js
 index 69f7268a241c460be9cab6e29c1c88822f257f5a..f8040349933af853a957a52e466590e36c9f0369 100644
 --- a/lib/helpers/client_id_metadata_document.js

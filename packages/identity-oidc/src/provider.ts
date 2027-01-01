@@ -19,11 +19,26 @@ import Provider, {
 } from "oidc-provider";
 import { createOidcAdapterFactory } from "./adapter.js";
 import {
+  authorizationDetailsProblem,
+  detailsForResource,
+  fetchAuthorizationOptions,
+  invalidDetails,
+  narrowDetails,
+  offeredOptions,
+  parseDetails,
+  refuseDuplicates,
+  refuseEmpty,
+  validateDetail,
+} from "./authorization-details.js";
+import {
   consentPage,
   errorPage,
   loginPage,
   logoutPage,
   recoveryCodesPage,
+  selectionKey,
+  selectionUnavailablePage,
+  type ConsentSelection,
   accountSignInPage,
   secondFactorEnrollmentPage,
   secondFactorPage,
@@ -45,10 +60,12 @@ import {
 } from "./secrets.js";
 import { createPublicHttpsFetch } from "./public-fetch.js";
 import type {
+  AuthorizationDetail,
   IdentityAccountDirectory,
   IdentityOidcAuditEvent,
   IdentityOidcOptions,
   IdentityOidcRuntime,
+  IdentityResourceServer,
   OidcArtifact,
   OidcArtifactStore,
 } from "./types.js";
@@ -85,6 +102,7 @@ interface InteractionDetails {
     readonly redirect_uri?: string;
     readonly scope?: string;
     readonly resource?: string | readonly string[];
+    readonly authorization_details?: string;
   };
   readonly session?: { readonly accountId?: string };
   readonly grantId?: string;
@@ -97,10 +115,36 @@ type ProviderWithGrant = Provider & {
   };
 };
 
+type GrantWithDetails = Grant & {
+  readonly rar?: readonly AuthorizationDetail[];
+  addRar(detail: AuthorizationDetail): void;
+};
+
+/** What the authorization details callbacks read from a request. */
+interface DetailsContext {
+  readonly oidc: {
+    readonly params: {
+      readonly resource?: string | readonly string[];
+      readonly authorization_details?: string;
+    };
+    readonly result?: { readonly consent?: { readonly grantId?: string } };
+    readonly resourceServers?: Readonly<Record<string, unknown>>;
+    readonly grant?: GrantWithDetails;
+    readonly client: Client;
+    readonly session?: { grantIdFor(clientId: string): string | undefined };
+    readonly entities: { readonly Grant?: GrantWithDetails };
+    readonly provider: ProviderWithGrant;
+  };
+}
+
 interface OidcContext {
   readonly oidc?: {
     readonly client?: Client & Readonly<Record<string, unknown>>;
-    readonly params?: { readonly scope?: string };
+    readonly params?: {
+      readonly scope?: string;
+      readonly resource?: string | readonly string[];
+      readonly authorization_details?: string;
+    };
   };
 }
 
@@ -250,6 +294,13 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
         "Identity dynamicClientScopes must be a subset of the resource scopes",
       );
     }
+    const problem =
+      resource.authorizationDetails &&
+      authorizationDetailsProblem(
+        resource.authorizationDetails,
+        issuer.protocol === "http:",
+      );
+    if (problem !== undefined) throw new TypeError(problem);
   }
   const unusedDynamicClientTtlSeconds =
     options.unusedDynamicClientTtlSeconds ?? 24 * 60 * 60;
@@ -313,6 +364,8 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
     // Client metadata URLs come from untrusted parties: fetch them only
     // from public HTTPS addresses, never following redirects.
     fetch: options.fetch ?? createPublicHttpsFetch(),
+    authorizationOptionsFetch:
+      options.authorizationOptionsFetch ?? globalThis.fetch,
     secureCookies: options.secureCookies ?? issuer.protocol === "https:",
     audit: options.audit,
   };
@@ -836,6 +889,104 @@ export const createIdentityOidcRuntime = (
     }, { mergeWithLastSubmission: false });
   }
 
+  /** The requested resources that need a selection, each once. */
+  const selectableResources = async (
+    indicators: Iterable<string>,
+  ): Promise<readonly IdentityResourceServer[]> => {
+    const found = new Map<string, IdentityResourceServer>();
+    for (const indicator of indicators) {
+      const resource = await findResource(indicator);
+      if (resource?.authorizationDetails !== undefined)
+        found.set(resource.resource, resource);
+    }
+    return [...found.values()];
+  };
+  const requestedResources = (ctx: DetailsContext): string[] =>
+    Object.keys(ctx.oidc.resourceServers ?? {});
+
+  /**
+   * RFC 9396 types by name. Administrators can add them at any time, so this
+   * object is brought up to date before the provider reads it.
+   */
+  const detailTypes: Record<string, { validate: typeof validateRequestedDetail }> = {};
+  async function validateRequestedDetail(rawContext: unknown, detail: unknown) {
+    const { params } = (rawContext as DetailsContext).oidc;
+    const checked = await validateDetail(detail, findResource);
+    const indicators = [params.resource ?? []].flat();
+    if (indicators.length > 0) {
+      const resources = await selectableResources(indicators);
+      if (!resources.some(({ resource }) => resource === checked.locations[0]))
+        throw invalidDetails(
+          "authorization_details name a resource that was not requested",
+        );
+    }
+    refuseDuplicates(parseDetails(params.authorization_details) ?? []);
+  }
+  const refreshDetailTypes = async (): Promise<void> => {
+    const current = new Set<string>();
+    for (const resource of [
+      ...options.resources.values(),
+      ...(await inputOptions.listManagedResources?.() ?? []),
+    ])
+      if (resource.authorizationDetails !== undefined)
+        current.add(resource.authorizationDetails.type);
+    for (const type of Object.keys(detailTypes))
+      if (!current.has(type)) delete detailTypes[type];
+    for (const type of current)
+      detailTypes[type] ??= { validate: validateRequestedDetail };
+  };
+
+  policy.get("consent")!.checks.add(new interactionPolicy.Check(
+    "authorization_details_selection", "Access must be selected for this connection",
+    "consent_required", async (rawContext: unknown) => {
+      const ctx = rawContext as DetailsContext;
+      return ctx.oidc.result?.consent === undefined &&
+        (await selectableResources(requestedResources(ctx))).length > 0;
+    },
+  ));
+
+  /**
+   * Runs before a code or refresh token is spent: tokens for a resource that
+   * needs a selection require one, and a request can only narrow it.
+   */
+  const checkTokenDetails = async (
+    params: { readonly resource?: string | readonly string[]; readonly authorization_details?: string },
+    token: { readonly rar?: readonly AuthorizationDetail[] },
+    granted: readonly string[],
+  ): Promise<void> => {
+    const requested = parseDetails(params.authorization_details);
+    if (requested !== undefined) {
+      for (const detail of requested) await validateDetail(detail, findResource);
+      refuseDuplicates(requested);
+    }
+    const wanted = [params.resource ?? []].flat();
+    const resources = await selectableResources(wanted.length > 0 ? wanted : granted);
+    if (requested !== undefined) narrowDetails(token.rar ?? [], requested);
+    for (const resource of resources) {
+      if (detailsForResource(token.rar, resource).length === 0)
+        throw new errors.InvalidGrant("Access to this resource was never selected");
+      if (requested !== undefined) refuseEmpty(detailsForResource(requested, resource));
+    }
+  };
+  const detailsForToken = async (
+    rawContext: unknown,
+    resourceServer: { identifier(): string },
+  ): Promise<readonly AuthorizationDetail[] | undefined> => {
+    const ctx = rawContext as DetailsContext;
+    const resource = await findResource(resourceServer.identifier());
+    if (resource?.authorizationDetails === undefined) return undefined;
+    const details = detailsForResource(
+      narrowDetails(
+        ctx.oidc.entities.Grant?.rar ?? [],
+        parseDetails(ctx.oidc.params.authorization_details),
+      ),
+      resource,
+    );
+    if (details.length === 0)
+      throw new errors.InvalidGrant("Access to this resource was never selected");
+    return details;
+  };
+
   const configuration = {
     adapter: createOidcAdapterFactory(providerArtifacts),
     clients: options.staticClients,
@@ -925,7 +1076,49 @@ export const createIdentityOidcRuntime = (
       url: (_ctx: unknown, interaction: { readonly uid: string }) =>
         `${options.issuerPath}/interaction/${encodeURIComponent(interaction.uid)}`,
     },
+    // A connection with its own selection gets its own grant. Reusing the
+    // grant of this browser would change what an earlier connection may do.
+    async loadExistingGrant(rawContext: unknown) {
+      const ctx = rawContext as DetailsContext;
+      const confirmed = ctx.oidc.result?.consent?.grantId;
+      const grantId =
+        confirmed ??
+        ((await selectableResources(requestedResources(ctx))).length > 0
+          ? undefined
+          : ctx.oidc.session?.grantIdFor(ctx.oidc.client.clientId));
+      return grantId === undefined
+        ? undefined
+        : ctx.oidc.provider.Grant.find(grantId);
+    },
+    // By default a refresh token without offline_access ends with the browser
+    // session, and when the same application connects again. Connections with
+    // a selection are independent of both.
+    async expiresWithSession(
+      _ctx: unknown,
+      code: {
+        readonly scopes: ReadonlySet<string>;
+        readonly resource?: string | readonly string[];
+      },
+    ) {
+      return !code.scopes.has("offline_access") &&
+        (await selectableResources([code.resource ?? []].flat())).length === 0;
+    },
     features: {
+      // The provider copies plain objects at startup. Without a prototype this
+      // one is kept as it is, so `detailTypes` stays current.
+      richAuthorizationRequests: Object.assign(
+        Object.create(null) as object,
+        {
+          enabled: true,
+          ack: "experimental-01",
+          types: detailTypes,
+          rarForAuthorizationCode: (ctx: DetailsContext) => ctx.oidc.grant?.rar,
+          rarForCodeResponse: detailsForToken,
+          rarForRefreshTokenResponse: detailsForToken,
+          rarForIntrospectionResponse: () => undefined,
+          rarForBackchannelResponse: () => undefined,
+        },
+      ),
       clientCredentials: { enabled: true },
       devInteractions: { enabled: false },
       registration: { enabled: false },
@@ -1094,6 +1287,12 @@ export const createIdentityOidcRuntime = (
             throw new errors.InvalidGrant("Client access to this resource was removed");
         }
         if (!await permitsResources(id, indicators)) throw new errors.InvalidGrant("Resource access was removed");
+        if (ctx.oidc?.route === "token")
+          await checkTokenDetails(
+            ctx.oidc.params ?? {},
+            token as { readonly rar?: readonly AuthorizationDetail[] },
+            indicators,
+          );
       }
       const account = await accounts.findAccountById(id);
       if (account === null || account.status !== "active") return undefined;
@@ -1136,7 +1335,12 @@ export const createIdentityOidcRuntime = (
     },
     extraTokenClaims: async (
       rawContext: unknown,
-      token: { readonly clientId?: string; readonly accountId?: string },
+      token: {
+        readonly clientId?: string;
+        readonly accountId?: string;
+        readonly grantId?: string;
+        readonly rar?: readonly AuthorizationDetail[];
+      },
     ) => {
       const serviceAccountId = managedServiceAccountId(
         (rawContext as OidcContext).oidc?.client,
@@ -1156,6 +1360,10 @@ export const createIdentityOidcRuntime = (
         ...(authenticationVersion === undefined
           ? {}
           : { auth_ver: authenticationVersion }),
+        // Tells connections of the same application and person apart.
+        ...(token.rar === undefined || token.grantId === undefined
+          ? {}
+          : { grant_id: token.grantId }),
       };
     },
     fetch: metadataFetch.fetch,
@@ -1290,6 +1498,8 @@ export const createIdentityOidcRuntime = (
           const targetPath =
             alias ?? requestUrl.pathname;
           request.raw.url = `${targetPath}${requestUrl.search}`;
+          if (/(?:\/auth|\/request|\/token|^\/\.well-known\/.+)$/u.test(targetPath))
+            await refreshDetailTypes();
           // The provider trusts forwarding headers. Whatever a client or an
           // intermediate sent, it only ever sees the configured issuer.
           const headers = request.raw.headers;
@@ -1430,6 +1640,197 @@ export const createIdentityOidcRuntime = (
           throw error;
         });
 
+        /**
+         * A client with exactly one registered redirect URI may omit the
+         * parameter; the person deciding still has to see where they go.
+         */
+        const redirectTargetOf = (details: InteractionDetails, client: Client) => {
+          const registered = client.redirectUris ?? [];
+          return details.params.redirect_uri ??
+            (registered.length === 1 ? registered[0] : undefined);
+        };
+
+        /** What the consent page shows and what a confirmation can grant. */
+        const consentContent = async (details: InteractionDetails, client: Client) => {
+          const requestedScopes = new Set(
+            (details.params.scope ?? "").split(/\s+/u).filter(Boolean),
+          );
+          const indicators = new Set([details.params.resource ?? []].flat());
+          for (const [resource, values] of Object.entries(
+            details.prompt.details.missingResourceScopes ?? {},
+          )) {
+            indicators.add(resource);
+            for (const scope of values) requestedScopes.add(scope);
+          }
+          const selfRegistered = isSelfRegistered(client as ClientRecord);
+          const grantableScopes = new Set([
+            "openid",
+            "profile",
+            ...(selfRegistered ? [] : ["email"]),
+            "offline_access",
+          ]);
+          const resources = [];
+          const descriptions = new Map<string, string>();
+          for (const indicator of indicators) {
+            const resource = await findResource(indicator);
+            resources.push({ url: indicator, name: resource?.name });
+            for (const [scope, description] of Object.entries(resource?.scopeDescriptions ?? {}))
+              descriptions.set(scope, description);
+            for (const scope of (selfRegistered
+              ? resource?.dynamicClientScopes
+              : resource?.scopes) ?? [])
+              grantableScopes.add(scope);
+          }
+          return {
+            selfRegistered,
+            resources,
+            descriptions,
+            // Show what would be granted, not what was asked for.
+            scopes: [...requestedScopes].filter((scope) => grantableScopes.has(scope)),
+            selectable: await selectableResources(indicators),
+          };
+        };
+
+        /** Asks every resource that needs a selection what can be selected. */
+        const loadSelections = async (
+          request: FastifyRequest,
+          details: InteractionDetails,
+          selectable: readonly IdentityResourceServer[],
+          scopes: readonly string[],
+        ): Promise<
+          | { readonly selections: readonly ConsentSelection[] }
+          | { readonly failed: string; readonly reason: "refused" | "unavailable" | "nothing-offered" }
+        > => {
+          const account = await accounts.findAccountById(details.session?.accountId ?? "");
+          const requested = parseDetails(details.params.authorization_details);
+          const selections: ConsentSelection[] = [];
+          for (const resource of selectable) {
+            const name =
+              resource.name?.replace(/[-_]/gu, " ") || new URL(resource.resource).host;
+            if (account?.status !== "active" || resource.authorizationDetails === undefined)
+              return { failed: name, reason: "refused" };
+            const answer = await fetchAuthorizationOptions({
+              fetch: options.authorizationOptionsFetch,
+              jwks: inputOptions.jwks,
+              issuer: options.issuer,
+              configuration: resource.authorizationDetails,
+              account,
+            });
+            if (answer.status === "unavailable")
+              request.log.warn(
+                { resource: resource.resource, reason: answer.reason },
+                "Authorization options are unavailable",
+              );
+            if (answer.status !== "available")
+              return { failed: name, reason: answer.status };
+            const offered = offeredOptions(
+              answer.options,
+              resource,
+              new Set(scopes),
+              requested?.filter(({ locations }) => locations[0] === resource.resource),
+            );
+            if (offered.length === 0) return { failed: name, reason: "nothing-offered" };
+            selections.push({ resource: resource.resource, type: resource.authorizationDetails.type, name, options: offered });
+          }
+          return { selections };
+        };
+
+        const showConsent = async (
+          request: FastifyRequest,
+          reply: FastifyReply,
+          details: InteractionDetails,
+          retry?: { readonly error: string; readonly selected: ReadonlyMap<string, string> },
+        ) => {
+          if (!await consentPermitted(details)) return denyResource(request, reply);
+          const branding = await loginBranding(details.params.client_id);
+          const client = await provider.Client.find(details.params.client_id);
+          if (client === undefined)
+            return stopSignIn(reply, 400, "The application is no longer registered.");
+          const clientName = client.clientName ?? client.clientId;
+          const redirectTarget = redirectTargetOf(details, client);
+          const interactionUrl = `${interactionRoot}/${encodeURIComponent(details.uid)}`;
+          const { selectable, ...content } = await consentContent(details, client);
+          const loaded = await loadSelections(request, details, selectable, content.scopes);
+          reply
+            .headers(securityHeaders(options.issuer, redirectTarget, !!branding?.logoPng))
+            .type("text/html; charset=utf-8");
+          if ("failed" in loaded)
+            return reply.code(loaded.reason === "unavailable" ? 503 : 403).send(
+              selectionUnavailablePage({
+                branding,
+                clientName,
+                resourceName: loaded.failed,
+                reason: loaded.reason,
+                retryUrl: interactionUrl,
+                abortUrl: `${interactionUrl}/abort`,
+              }),
+            );
+          // An application that asked for specific entries sees them
+          // preselected; the person can still remove them.
+          const preselected = new Map<string, string>();
+          if (details.params.authorization_details !== undefined)
+            for (const selection of loaded.selections)
+              for (const option of selection.options)
+                preselected.set(
+                  selectionKey(selection.resource, option.identifier),
+                  option.actions.at(-1) ?? "",
+                );
+          return reply.code(retry === undefined ? 200 : 400).send(
+            consentPage({
+              branding,
+              action: `${interactionUrl}/confirm`,
+              abortUrl: `${interactionUrl}/abort`,
+              clientName,
+              clientId: client.clientId,
+              ...(redirectTarget === undefined ? {} : { redirectUri: redirectTarget }),
+              ...content,
+              csrf: csrfToken(options.csrfKey, details.uid, request.headers.cookie ?? ""),
+              selections: loaded.selections,
+              selected: retry?.selected ?? preselected,
+              error: retry?.error,
+            }),
+          );
+        };
+
+        /** The submitted selection, checked against what can be selected now. */
+        const readSelection = (
+          values: Record<string, unknown>,
+          selections: readonly ConsentSelection[],
+        ):
+          | { readonly details: readonly AuthorizationDetail[] }
+          | { readonly error: string; readonly selected: ReadonlyMap<string, string> } => {
+          const submitted = new Set(
+            [values["entry"] ?? []].flat().filter((key) => typeof key === "string"),
+          );
+          const details: AuthorizationDetail[] = [];
+          const selected = new Map<string, string>();
+          for (const selection of selections)
+            for (const option of selection.options) {
+              const key = selectionKey(selection.resource, option.identifier);
+              if (!submitted.delete(key)) continue;
+              const level = option.actions.indexOf(stringField(values[`level ${key}`]));
+              if (level < 0) {
+                submitted.add(key);
+                continue;
+              }
+              selected.set(key, option.actions[level] ?? "");
+              details.push({
+                type: selection.type,
+                locations: [selection.resource],
+                identifier: option.identifier,
+                actions: option.actions.slice(0, level + 1),
+              });
+            }
+          if (submitted.size > 0)
+            return {
+              error: "What you can select has changed. Check your selection and allow it again.",
+              selected,
+            };
+          return details.length === 0
+            ? { error: "Select at least one entry, or deny the request.", selected }
+            : { details };
+        };
+
         scope.get(`${interactionRoot}/:uid`, async (request, reply) => {
           const details = (await provider.interactionDetails(
             request.raw,
@@ -1445,14 +1846,7 @@ export const createIdentityOidcRuntime = (
               : client.clientId;
           const cookie = request.headers.cookie ?? "";
           const csrf = csrfToken(options.csrfKey, details.uid, cookie);
-          // A client with exactly one registered redirect URI may omit the
-          // parameter; the person deciding still has to see where they go.
-          const registeredRedirects = client.redirectUris ?? [];
-          const redirectTarget =
-            details.params.redirect_uri ??
-            (registeredRedirects.length === 1
-              ? registeredRedirects[0]
-              : undefined);
+          const redirectTarget = redirectTargetOf(details, client);
           reply
             .headers(securityHeaders(options.issuer, redirectTarget, !!branding?.logoPng))
             .type("text/html; charset=utf-8");
@@ -1467,61 +1861,8 @@ export const createIdentityOidcRuntime = (
               }),
             );
           }
-          if (details.prompt.name === "consent") {
-            if (!await consentPermitted(details)) return denyResource(request, reply);
-            const requestedScopes = new Set(
-              (details.params.scope ?? "").split(/\s+/u).filter(Boolean),
-            );
-            const requestedResources = new Set(
-              [details.params.resource ?? []].flat(),
-            );
-            for (const [resource, values] of Object.entries(
-              details.prompt.details.missingResourceScopes ?? {},
-            )) {
-              requestedResources.add(resource);
-              for (const scope of values) requestedScopes.add(scope);
-            }
-            const selfRegistered = isSelfRegistered(client as ClientRecord);
-            const grantableScopes = new Set([
-              "openid",
-              "profile",
-              ...(selfRegistered ? [] : ["email"]),
-              "offline_access",
-            ]);
-            const consentResources = [];
-            const descriptions = new Map<string, string>();
-            for (const indicator of requestedResources) {
-              const resource = await findResource(indicator);
-              consentResources.push({ url: indicator, name: resource?.name });
-              for (const [scope, description] of Object.entries(resource?.scopeDescriptions ?? {}))
-                descriptions.set(scope, description);
-              for (const scope of (selfRegistered
-                ? resource?.dynamicClientScopes
-                : resource?.scopes) ?? [])
-                grantableScopes.add(scope);
-            }
-            return reply.send(
-              consentPage({
-                branding,
-                action: `${interactionRoot}/${encodeURIComponent(details.uid)}/confirm`,
-                abortUrl: `${interactionRoot}/${encodeURIComponent(details.uid)}/abort`,
-                clientName,
-                clientId: client.clientId,
-                ...(redirectTarget === undefined
-                  ? {}
-                  : { redirectUri: redirectTarget }),
-                resources: consentResources,
-                descriptions,
-
-                selfRegistered,
-                // Show what would be granted, not what was asked for.
-                scopes: [...requestedScopes].filter((scope) =>
-                  grantableScopes.has(scope),
-                ),
-                csrf,
-              }),
-            );
-          }
+          if (details.prompt.name === "consent")
+            return showConsent(request, reply, details);
           return stopSignIn(reply, 400, UNEXPECTED_STEP);
         });
 
@@ -1984,13 +2325,27 @@ export const createIdentityOidcRuntime = (
             }
             if (!await consentPermitted(details)) return denyResource(request, reply);
             const extended = provider as ProviderWithGrant;
-            let grant =
-              details.grantId === undefined
+            const client = await provider.Client.find(details.params.client_id);
+            if (client === undefined)
+              return stopSignIn(reply, 400, "The application is no longer registered.");
+            const { selectable, scopes: shownScopes } = await consentContent(details, client);
+            let selected: readonly AuthorizationDetail[] = [];
+            if (selectable.length > 0) {
+              const loaded = await loadSelections(request, details, selectable, shownScopes);
+              if ("failed" in loaded) return showConsent(request, reply, details);
+              const selection = readSelection(values, loaded.selections);
+              if ("error" in selection) return showConsent(request, reply, details, selection);
+              selected = selection.details;
+            }
+            // A selection always starts a connection of its own.
+            const grantId = selected.length > 0 ? undefined : details.grantId;
+            const grant =
+              grantId === undefined
                 ? new extended.Grant({
                     accountId: details.session.accountId,
                     clientId: details.params.client_id,
                   })
-                : await extended.Grant.find(details.grantId);
+                : await extended.Grant.find(grantId);
             if (grant === undefined)
               return stopSignIn(reply, 400, "The earlier permission for this application no longer exists.");
             const missing = details.prompt.details;
@@ -2005,10 +2360,11 @@ export const createIdentityOidcRuntime = (
             )) {
               grant.addResourceScope(resource, resourceScopes.join(" "));
             }
-            const grantId = await grant.save();
+            for (const detail of selected) (grant as GrantWithDetails).addRar(detail);
+            const savedGrantId = await grant.save();
             await keepDynamicClient(details.params.client_id);
             const result: InteractionResults = {
-              consent: details.grantId === undefined ? { grantId } : {},
+              consent: grantId === undefined ? { grantId: savedGrantId } : {},
             };
             reply.hijack();
             await provider.interactionFinished(request.raw, reply.raw, result, {
