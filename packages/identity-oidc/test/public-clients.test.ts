@@ -220,3 +220,30 @@ test("metadata document clients follow the redirect rules of registered clients"
     }
   }
 });
+
+test("a metadata document may list grant types this provider does not offer", async (t) => {
+  const { app, runtime } = await start(t, (url) => ({
+    grant_types: url.endsWith("/machine")
+      ? ["urn:ietf:params:oauth:grant-type:jwt-bearer"]
+      : [
+          "authorization_code",
+          "refresh_token",
+          "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        ],
+  }));
+  const shared = "https://client.example/shared";
+  const accepted = await app.inject({
+    url: `/identity/auth?${parameters(shared)}`,
+  });
+  assert.equal(accepted.statusCode, 303, accepted.body);
+  assert.match(String(accepted.headers.location), /^\/identity\/interaction\//u);
+  assert.deepEqual((await runtime.provider.Client.find(shared))?.grantTypes, [
+    "authorization_code",
+    "refresh_token",
+  ]);
+
+  const machine = await app.inject({
+    url: `/identity/auth?${parameters("https://client.example/machine")}`,
+  });
+  assert.equal(machine.statusCode, 400, machine.body);
+});

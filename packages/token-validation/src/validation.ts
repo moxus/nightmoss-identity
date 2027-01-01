@@ -7,6 +7,7 @@ import {
 import { KeySourceUnavailableError, TokenValidationError } from "./principal.js";
 import type {
   AccessTokenPrincipal,
+  AuthorizationDetail,
   TokenValidationErrorCode,
 } from "./principal.js";
 
@@ -177,7 +178,7 @@ function normalize(
     );
   }
   const acceptedTypes = nonEmptyUnique(
-    configuration.acceptedTypes ?? ["at+jwt"],
+    configuration.acceptedTypes ?? ["at+jwt", "application/at+jwt"],
     "acceptedTypes",
   ).map((value) => value.toLowerCase());
   if (
@@ -260,6 +261,34 @@ function scopes(value: unknown): readonly string[] {
   return Object.freeze(items);
 }
 
+/**
+ * RFC 9396 section 9: what each object means is up to the resource server. An
+ * array that is not one of typed objects cannot be enforced, so it is refused.
+ */
+function authorizationDetails(value: unknown): readonly AuthorizationDetail[] {
+  if (
+    !Array.isArray(value) ||
+    value.some(
+      (detail: unknown) =>
+        typeof detail !== "object" ||
+        detail === null ||
+        Array.isArray(detail) ||
+        typeof (detail as Record<string, unknown>)["type"] !== "string" ||
+        (detail as Record<string, unknown>)["type"] === "",
+    )
+  )
+    throw invalid();
+  return deepFreeze(structuredClone(value) as AuthorizationDetail[]);
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const entry of Object.values(value)) deepFreeze(entry);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 /** Separates failures of the key source from tokens that name no usable key. */
 function reportingUnavailability(
   resolver: AccessTokenKeyResolver,
@@ -287,9 +316,8 @@ function principalFromClaims(
 ): AccessTokenPrincipal {
   const typ = protectedHeader["typ"];
   if (
-    typ !== undefined &&
-    (typeof typ !== "string" ||
-      !configuration.acceptedTypes.has(typ.toLowerCase()))
+    typeof typ !== "string" ||
+    !configuration.acceptedTypes.has(typ.toLowerCase())
   )
     throw invalid();
   const tokenUse = payload["token_use"];
@@ -320,6 +348,13 @@ function principalFromClaims(
     Number.isSafeInteger(payload["auth_ver"])
       ? { authenticationVersion: payload["auth_ver"] }
       : {}),
+    ...(payload["authorization_details"] === undefined
+      ? {}
+      : {
+          authorizationDetails: authorizationDetails(
+            payload["authorization_details"],
+          ),
+        }),
   });
 }
 

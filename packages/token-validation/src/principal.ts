@@ -1,3 +1,9 @@
+/** One RFC 9396 authorization detail; its other fields depend on `type`. */
+export interface AuthorizationDetail {
+  readonly type: string;
+  readonly [field: string]: unknown;
+}
+
 export interface AccessTokenPrincipal {
   readonly subject: string;
   readonly clientId: string;
@@ -14,6 +20,13 @@ export interface AccessTokenPrincipal {
    * tokens issued before a credential reset.
    */
   readonly authenticationVersion?: number;
+  /**
+   * RFC 9396 `authorization_details` exactly as issued. Absent when the token
+   * carries none. A resource server whose access depends on them must treat an
+   * absent or empty list as no access, and refuse types or fields it does not
+   * know.
+   */
+  readonly authorizationDetails?: readonly AuthorizationDetail[];
 }
 
 export type TokenValidationErrorCode =

@@ -18,7 +18,9 @@ requireExactAudience(principal, "orders-api");
 requireScopes(principal, ["orders:write"]);
 ```
 
-`audiences` is an allowlist of exact resource identifiers. Each accepted token must contain a singleton string `aud`; multi-audience access tokens are rejected. Issuer, asymmetric algorithm, signature, time claims, subject, client ID, token ID, OAuth `scope`, and access-token type are checked. Generic JWT and ID-token types are rejected when `typ` is present, as is a non-access `token_use` or an `azp` conflicting with `client_id`.
+`audiences` is an allowlist of exact resource identifiers. Each accepted token must contain a singleton string `aud`; multi-audience access tokens are rejected. Issuer, asymmetric algorithm, signature, time claims, subject, client ID, token ID, OAuth `scope`, and access-token type are checked. The `typ` header must be `at+jwt` or `application/at+jwt` (RFC 9068); a token without it is rejected, as is a non-access `token_use` or an `azp` conflicting with `client_id`.
+
+`authorizationDetails` holds the RFC 9396 `authorization_details` of the token, unchanged. The package only checks that they are typed objects. An API that grants access through them must refuse unknown types and fields, and treat a missing list as no access.
 
 Configure exactly one key source:
 

@@ -386,6 +386,9 @@ const readBounded = async (
  * - oidc-provider reads the legacy singular CIMD authentication field, while
  *   ChatGPT also publishes the newer ordered choice list. Nightmoss uses the
  *   proven public-client PKCE exchange when `none` is one of those choices.
+ * - One document serves every authorization server, so it may list grant types
+ *   Nightmoss does not offer. Those are left out (RFC 7591 section 3.2.1)
+ *   instead of refusing the client; it can never use them here.
  */
 const createMetadataFetch = (
   fetcher: typeof globalThis.fetch,
@@ -453,18 +456,28 @@ const createMetadataFetch = (
       return rebuilt(text);
     }
 
-    const choices = metadata["token_endpoint_auth_methods_supported"];
     if (
       metadata["client_id"] !== requestUrl ||
-      !Array.isArray(metadata["redirect_uris"]) ||
-      !Array.isArray(choices) ||
-      !choices.includes("none") ||
-      metadata["token_endpoint_auth_method"] === "none"
-    ) {
+      !Array.isArray(metadata["redirect_uris"])
+    )
       return rebuilt(text);
-    }
+    const choices = metadata["token_endpoint_auth_methods_supported"];
+    const grantTypes = metadata["grant_types"];
     return rebuilt(
-      JSON.stringify({ ...metadata, token_endpoint_auth_method: "none" }),
+      JSON.stringify({
+        ...metadata,
+        ...(Array.isArray(choices) && choices.includes("none")
+          ? { token_endpoint_auth_method: "none" }
+          : {}),
+        ...(Array.isArray(grantTypes) && grantTypes.includes("authorization_code")
+          ? {
+              grant_types: grantTypes.filter(
+                (value) =>
+                  value === "authorization_code" || value === "refresh_token",
+              ),
+            }
+          : {}),
+      }),
     );
   };
   return { fetch, recentlyFailed };

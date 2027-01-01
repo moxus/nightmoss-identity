@@ -53,6 +53,7 @@ interface TokenOverrides {
   readonly tokenUse?: string;
   readonly authorizedParty?: string;
   readonly notBefore?: number;
+  readonly authorizationDetails?: unknown;
   readonly key?: GeneratedPrivateKey;
 }
 
@@ -73,6 +74,9 @@ async function sign(overrides: TokenOverrides = {}): Promise<string> {
     ...(overrides.authorizedParty === undefined
       ? {}
       : { azp: overrides.authorizedParty }),
+    ...(overrides.authorizationDetails === undefined
+      ? {}
+      : { authorization_details: overrides.authorizationDetails }),
   };
   let signer = new SignJWT(payload)
     .setProtectedHeader({
@@ -219,9 +223,13 @@ test("enforces signature, exact issuer, time window, and maximum token age", asy
   );
 });
 
-test("rejects ID-token types and token-use confusion while allowing an absent typ", async () => {
+test("requires an access-token type and rejects token-use confusion", async () => {
   const validator = createAccessTokenValidator(configuration());
-  await validator.validate(await sign({ headerType: null }));
+  await expectCode(
+    validator.validate(await sign({ headerType: null })),
+    "invalid_access_token",
+  );
+  await validator.validate(await sign({ headerType: "application/at+jwt" }));
   await expectCode(
     validator.validate(await sign({ headerType: "JWT" })),
     "invalid_access_token",
@@ -246,6 +254,32 @@ test("rejects ID-token types and token-use confusion while allowing an absent ty
     ).subject,
     "usr_123",
   );
+});
+
+test("passes authorization details on unchanged and refuses malformed ones", async () => {
+  const validator = createAccessTokenValidator(configuration());
+  const details = [
+    {
+      type: "https://api.example.test/authorization/folder",
+      locations: ["https://api.example.test/mcp"],
+      identifier: "folder-1",
+      actions: ["read"],
+    },
+  ];
+  const principal = await validator.validate(
+    await sign({ authorizationDetails: details }),
+  );
+  assert.deepEqual(principal.authorizationDetails, details);
+  assert.equal(Object.isFrozen(principal.authorizationDetails?.[0]), true);
+  assert.equal(
+    "authorizationDetails" in (await validator.validate(await sign())),
+    false,
+  );
+  for (const malformed of ["all", {}, null, [null], ["x"], [[]], [{}], [{ type: "" }], [{ type: 1 }]])
+    await expectCode(
+      validator.validate(await sign({ authorizationDetails: malformed })),
+      "invalid_access_token",
+    );
 });
 
 test("requires all access-token identity claims and strict OAuth scopes", async () => {
