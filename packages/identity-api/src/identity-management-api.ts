@@ -32,6 +32,8 @@ interface RegistryManagement {
   personAccess(userId: UserId): Promise<object>;
   setAccessMode(actor: UserId, name: string, mode: unknown): Promise<object>;
   setAssignment(actor: UserId, name: string, userId: UserId, assigned: boolean): Promise<object>;
+  connections(userId: UserId): Promise<object>;
+  endConnection(actor: UserId, userId: UserId, id: string): Promise<void>;
   listResources(): Promise<{ readonly items: readonly object[] }>;
   listApplications(): Promise<{ readonly items: readonly object[] }>;
   saveResource(actor: UserId, body: unknown, name?: string): Promise<object>;
@@ -304,6 +306,15 @@ export async function registerIdentityManagementApi(
       scope.get<{ Params: { id: string } }>(`${base}/v1/users/:id/resource-access`, async request => {
         await requireAdministrator(request, options, "identity:users:read");
         return registry.personAccess(userId(request.params.id));
+      });
+      scope.get<{ Params: { id: string } }>(`${base}/v1/users/:id/connections`, async request => {
+        await requireAdministrator(request, options, "identity:users:read");
+        return registry.connections(userId(request.params.id));
+      });
+      scope.delete<{ Params: { id: string; connectionId: string } }>(`${base}/v1/users/:id/connections/:connectionId`, async (request, reply) => {
+        const actor = await requireAdministrator(request, options, "identity:users:write");
+        await registry.endConnection(actor, userId(request.params.id), request.params.connectionId);
+        return reply.code(204).send();
       });
       scope.put<{ Params: { name: string }; Body: { mode: string } }>(accessPath, {
         schema: { body: { type: "object", properties: { mode: { enum: ["assigned", "all-people"] } }, required: ["mode"], additionalProperties: false } },

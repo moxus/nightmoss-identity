@@ -64,6 +64,12 @@ Resource access
   user revoke --login <login> --resource <name>
   resource access --resource <name> [--mode assigned|all-people]
 
+Connections
+  connection list --login <login>
+        Applications that can still renew their tokens for this person.
+  connection end --login <login> --connection <id>
+        No new tokens for this connection. Others stay as they are.
+
 Applications
   application list
   application add --client-id <id> --redirect-uri <url> [--name <name>]
@@ -164,6 +170,8 @@ const COMMANDS: Readonly<Record<string, readonly string[]>> = {
   "resource list": [],
   "resource add": RESOURCE_OPTIONS,
   "resource update": [...RESOURCE_OPTIONS, "no-authorization-details"],
+  "connection list": ["login"],
+  "connection end": ["login", "connection"],
   "application list": [],
   "application add": [...APPLICATION_OPTIONS, "confidential"],
   "application update": [
@@ -557,6 +565,12 @@ const execute = async (
         changes(resourceFields()),
         options.required("name"),
       );
+
+    case "connection list":
+      return (await registry.connections(await target())).items;
+    case "connection end":
+      await registry.endConnection(actorId, await target(), options.required("connection"));
+      return { ended: true };
 
     case "application list":
       return (await registry.listApplications()).items;

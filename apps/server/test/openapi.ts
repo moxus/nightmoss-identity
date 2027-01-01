@@ -21,6 +21,7 @@ export const descriptionFile = fileURLToPath(new URL("../../../../docs/openapi.j
 const object = (properties: Schema, required: readonly string[] = Object.keys(properties)): Schema =>
   ({ type: "object", properties, required, additionalProperties: false });
 const strings: Schema = { type: "array", items: { type: "string" } };
+const instant: Schema = { type: "string", format: "date-time" };
 const source: Schema = { enum: ["managed", "builtin", "self-registered"] };
 const version: Schema = { type: "integer", minimum: 0 };
 const scope: Schema = { type: "string", pattern: "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$" };
@@ -86,6 +87,25 @@ const supplements: Readonly<Record<string, Described>> = {
   "GET /v1/users/{id}/resource-access": {
     responses: { 200: items(object({ name: { type: "string" }, mode: { enum: ["assigned", "all-people", "administrator"] }, assigned: { type: "boolean" } })) },
   },
+  "GET /v1/users/{id}/connections": {
+    responses: {
+      200: items(object({
+        id: { type: "string" }, clientId: { type: "string" }, clientName: { type: "string" },
+        resources: {
+          type: "array",
+          items: object({
+            name: { type: "string" }, resource: { type: "string" }, scopes: strings,
+            authorizationDetails: {
+              type: "array",
+              items: object({ type: { type: "string" }, identifier: { type: "string" }, actions: strings }),
+            },
+          }, ["resource", "scopes", "authorizationDetails"]),
+        },
+        createdAt: instant, lastUsedAt: instant, expiresAt: instant, endsAt: instant,
+      })),
+    },
+  },
+  "DELETE /v1/users/{id}/connections/{connectionId}": { responses: { 204: null } },
   "GET /v1/users/{userId}/administrator": { responses: { 200: object({ administrator: { type: "boolean" } }) } },
   "PUT /v1/users/{userId}/administrator": { responses: { 204: null } },
   "DELETE /v1/users/{userId}/administrator": { responses: { 204: null } },

@@ -372,9 +372,51 @@ test("an administrator turns the selection per connection on and off", async (t)
     ...(selection === undefined ? {} : { selection }),
   });
   const south = JSON.stringify([resource, "south"]);
-  const selected = claims((await login({ entry: south, [`level ${south}`]: "read" })).access_token!);
+  const connect = (key: string) => login({ entry: key, [`level ${key}`]: "read" });
+  const selected = claims((await connect(south)).access_token!);
   assert.deepEqual(selected.authorization_details, [
     { type: details.type, locations: [resource], identifier: "south", actions: ["read"] },
+  ]);
+
+  // Connections can be told apart and ended one at a time.
+  const north = JSON.stringify([resource, "north"]);
+  const [first, second] = [await connect(south), await connect(north)];
+  const refresh = async (tokens: Record<string, string>) => {
+    const response = await harness.app.inject({
+      method: "POST", url: `${harness.base}/token`,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({ grant_type: "refresh_token", client_id: "orders-spa", refresh_token: tokens.refresh_token!, resource }).toString(),
+    });
+    return response.json() as Record<string, string>;
+  };
+  const renewed = await refresh(first);
+  const person = String(claims(headers.authorization.slice(7)).sub);
+  const connections = `${harness.base}/v1/users/${person}/connections`;
+  const listed = async () => {
+    const response = await harness.app.inject({ url: connections, headers });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.ok(!response.body.includes(renewed.refresh_token!));
+    return response.json().items as { id: string; clientName: string; resources: { name: string; scopes: string[]; authorizationDetails: object[] }[] }[];
+  };
+  const idOf = (tokens: Record<string, string>) => String(claims(tokens.access_token!).grant_id);
+  const entry = (await listed()).filter(({ id }) => id === idOf(first));
+  assert.equal(entry.length, 1);
+  assert.equal(idOf(renewed), idOf(first));
+  assert.deepEqual([entry[0]!.clientName, entry[0]!.resources], ["orders-spa", [{
+    name: "orders", resource, scopes: ["orders:read"],
+    authorizationDetails: [{ type: details.type, identifier: "south", actions: ["read"] }],
+  }]]);
+  const end = (path: string) => harness.app.inject({ method: "DELETE", url: path, headers });
+  assert.equal((await harness.app.inject({ url: connections })).statusCode, 401);
+  assert.equal((await end(`${harness.base}/v1/users/${account.json().id}/connections/${idOf(first)}`)).statusCode, 404);
+  assert.equal((await end(`${connections}/${idOf(first)}`)).statusCode, 204);
+  assert.equal((await end(`${connections}/${idOf(first)}`)).statusCode, 404);
+  assert.equal((await refresh(renewed)).error, "invalid_grant");
+  assert.ok((await refresh(second)).access_token);
+  assert.ok((await listed()).every(({ id }) => id !== idOf(first)));
+  const audit = await harness.app.inject({ url: `${harness.base}/v1/audit?order=desc&limit=1`, headers });
+  assert.deepEqual(audit.json().items.map((event: { type: string; data: object }) => [event.type, event.data]), [
+    ["identity.connection.ended", { clientId: "orders-spa", connection: idOf(first) }],
   ]);
 
   assert.equal("authorizationDetails" in (await change({ authorizationDetails: null })), false);

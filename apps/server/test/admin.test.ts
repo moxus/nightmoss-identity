@@ -178,6 +178,9 @@ test("idctl changes resources, people and the administrator role, and reads the 
   admin("user", "demote", "--login", "hopper@example.test");
   assert.equal(show().administrator, false);
 
+  assert.deepEqual(admin("connection", "list", "--login", "hopper@example.test"), []);
+  assert.equal(idctl(["connection", "end", "--login", "hopper@example.test", "--connection", "unknown", "--as", ADMIN.login]).status, 1);
+
   const events = admin<{ type: string }[]>("audit", "list", "--limit", "2");
   assert.deepEqual(events.map(({ type }) => type), ["identity.administrator.revoked", "identity.administrator.assigned"]);
 });

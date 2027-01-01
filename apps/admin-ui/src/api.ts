@@ -133,6 +133,23 @@ export interface Resource {
   version?: number;
 }
 
+/** One sign-in of an application that can still renew its tokens. */
+export interface Connection {
+  id: string;
+  clientId: string;
+  clientName: string;
+  resources: {
+    name?: string;
+    resource: string;
+    scopes: string[];
+    authorizationDetails: { type: string; identifier: string; actions: string[] }[];
+  }[];
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  endsAt: string;
+}
+
 export interface Application {
   clientId: string;
   name: string;

@@ -50,6 +50,9 @@ idctl application update   --client-id <id> …
 idctl application rotate   --client-id <id>
 idctl application branding --client-id <id> [--accent-color <#rrggbb>] [--logo <PNG file>] [--reset]
 
+idctl connection list --login <login>
+idctl connection end  --login <login> --connection <id>
+
 idctl resource list
 idctl resource add    --name <name> --url <url> --scopes <a,b> …
 idctl resource update --name <name> …
@@ -90,6 +93,20 @@ current password stops working immediately; redeeming the credential also remove
 the enrolled second factor. It also gives a first password to a person whose
 account was disabled before setup was completed and is enabled again. The
 provider sends no e-mail.
+
+### Connections
+
+Every time a person signs in to an application that can renew its tokens, a
+connection exists. Its record shows the resources and scopes it was granted, what the
+person [selected](resource-servers.md#selection-per-connection), when it was
+last used, when it ends if it is not used (`expiresAt`) and when it ends at the
+latest (`endsAt`). For resources with a selection every sign-in is a connection
+of its own; otherwise repeated sign-ins of one application in the same browser
+session share one.
+
+Ending a connection refuses its next refresh at once. An access token already
+issued stays valid at external APIs until it expires, 10 minutes by default.
+Afterwards the application has to ask the person again.
 
 ### Rotating the signing key
 
@@ -140,6 +157,8 @@ exists for obtaining such a token.
 | `POST /v1/users/{id}/recovery` | Issue a recovery credential for a person; ends the current password immediately |
 | `GET`, `PUT`, `DELETE /v1/users/{id}/administrator` | Read, grant or revoke the administrator role. The last active administrator is protected. |
 | `GET /v1/users/{id}/resource-access` | Resource access of a person |
+| `GET /v1/users/{id}/connections` | [Connections](#connections) of a person |
+| `DELETE /v1/users/{id}/connections/{connectionId}` | End one connection |
 | `GET /v1/applications`, `POST /v1/applications` | List applications or [register one](applications.md#registering-an-application) |
 | `PATCH /v1/applications/{clientId}` | Update a managed application, including `secretHash` |
 | `GET`, `PUT`, `DELETE /v1/application-branding?clientId=…` | Read, replace or reset [branding](applications.md#sign-in-page-branding) |

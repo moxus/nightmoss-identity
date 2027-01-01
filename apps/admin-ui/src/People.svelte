@@ -2,6 +2,7 @@
   import { focusHeading, sectionNavigation } from "./navigation";
   import { onMount } from "svelte";
   import { allPages, errorMessage, segment, type AdminRequest, type IssuedCredential, type User } from "./api";
+  import Connections from "./Connections.svelte";
   import ResourceAccess from "./ResourceAccess.svelte";
   import PageHeader from "./PageHeader.svelte";
   import RecordList from "./RecordList.svelte";
@@ -22,6 +23,7 @@
   let administrator: boolean | undefined = $state();
   let roleError: unknown = $state();
   let removing: string | undefined = $state();
+  let ending: string | undefined = $state();
   let displayName = $state("");
   let login = $state("");
   let filter = $state("");
@@ -67,13 +69,14 @@
   }
 
   function back() {
-    if ((editor || transition || removing) && selected) route.up("id", selected.id);
+    if ((editor || transition || removing || ending) && selected) route.up("id", selected.id);
     else route.up();
   }
 
   function closeRemoval(message = "") {
     if (!selected) return;
     removing = undefined;
+    ending = undefined;
     route.replace("id", selected.id);
     notice = message;
     void focusHeading();
@@ -158,6 +161,7 @@
     editor = undefined;
     transition = undefined;
     removing = undefined;
+    ending = undefined;
     if (path.length === 1 && path[0] === "new") return edit();
     if (selected) {
       void loadRole(selected);
@@ -169,7 +173,8 @@
         if ((path[2] === "recovery" || path[2] === "promote" || path[2] === "demote") && selected.status === "active") transition = path[2];
       }
       if (path.length === 4 && path[2] === "remove-access") removing = path[3];
-      if (path.length !== 2 && !transition && !removing) route.replace("id", selected.id);
+      if (path.length === 4 && path[2] === "end-connection") ending = path[3];
+      if (path.length !== 2 && !transition && !removing && !ending) route.replace("id", selected.id);
       void focusHeading();
     } else {
       if (path.length) route.replace();
@@ -208,9 +213,9 @@
 {/snippet}
 
 {#if editor || selected}
-  {@const nested = editor || transition || removing}
+  {@const nested = editor || transition || removing || ending}
   <PageHeader
-    title={editor === "add" ? "Add person" : editor === "edit" ? "Edit person" : transition ? verbs[transition] : removing ? "Remove access" : selected?.displayName ?? ""}
+    title={editor === "add" ? "Add person" : editor === "edit" ? "Edit person" : transition ? verbs[transition] : removing ? "Remove access" : ending ? "End connection" : selected?.displayName ?? ""}
     back={{ label: nested && selected ? selected.displayName : "People", go: back, disabled: saving }}
     {notice}
     error={saveError}
@@ -235,7 +240,7 @@
       {:else}<strong>{selected.displayName}</strong> will be able to sign in again with their current password. If they never set one, issue a recovery credential afterwards.{/if}
     </Confirm>
   {:else if selected}
-    {#if !removing}
+    {#if !removing && !ending}
       <dl class="details">
         <dt>Login</dt><dd>{selected.login}</dd>
         <dt>Account ID</dt><dd><code>{selected.id}</code></dd>
@@ -245,9 +250,12 @@
         {/if}
       </dl>
     {/if}
-    {#key `${selected.id}/${removing}`}
+    {#if !ending}{#key `${selected.id}/${removing}`}
       <ResourceAccess {api} target={{ person: selected.id }} {removing} remove={(name) => selected && route.go("id", selected.id, "remove-access", name)} cancel={back} close={closeRemoval} clearNotice={() => { notice = ""; }} />
-    {/key}
+    {/key}{/if}
+    {#if !removing}{#key `${selected.id}/${ending}`}
+      <Connections {api} person={selected.id} {ending} end={(id) => selected && route.go("id", selected.id, "end-connection", id)} cancel={back} close={closeRemoval} />
+    {/key}{/if}
   {/if}
 {:else}
   <PageHeader title="People" actions={listActions} />

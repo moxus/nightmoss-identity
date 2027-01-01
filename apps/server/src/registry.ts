@@ -9,7 +9,7 @@ import {
   type OAuthArtifact,
   type UserId,
 } from "@nightmoss-identity/identity-core";
-import { permitsRedirect } from "@nightmoss-identity/identity-oidc";
+import { permitsRedirect, type AuthorizationDetail } from "@nightmoss-identity/identity-oidc";
 import {
   activeAdministratorAssignment,
   IdentityServiceError,
@@ -90,19 +90,32 @@ const input = (
 const list = async (
   repositories: IdentityRepositories,
   model: string,
+  accountId?: UserId,
 ): Promise<OAuthArtifact[]> => {
   const artifacts: OAuthArtifact[] = [];
   let after: string | undefined;
   do {
-    const page = await repositories.oauthArtifacts.listByModel(model, {
-      limit: 200,
-      ...(after === undefined ? {} : { after }),
-    });
+    const request = { limit: 200, ...(after === undefined ? {} : { after }) };
+    const page = await (accountId === undefined
+      ? repositories.oauthArtifacts.listByModel(model, request)
+      : repositories.oauthArtifacts.listByAccount(accountId, model, request));
     artifacts.push(...page.items);
     after = page.nextCursor;
   } while (after !== undefined);
   return artifacts;
 };
+
+interface GrantPayload {
+  readonly clientId: string;
+  readonly iat: number;
+  readonly exp: number;
+  readonly resources?: Readonly<Record<string, string>>;
+  readonly rar?: readonly AuthorizationDetail[];
+}
+const instant = (seconds: number): string => new Date(seconds * 1_000).toISOString();
+const isCurrent = (record: OAuthArtifact, now: number): boolean =>
+  record.consumedAt === undefined &&
+  (record.expiresAt === undefined || Date.parse(record.expiresAt) > now);
 
 type Ownership = "managed" | "builtin" | "self-registered";
 const applicationView = (
@@ -349,6 +362,73 @@ export class IdentityRegistry {
       ? [{ name: this.#builtinResource.name, mode: "administrator" as const, assigned: false }]
       : [];
     return { items: [...builtin, ...assignments] };
+  }
+
+  /**
+   * Sign-ins that can still renew their tokens. Each has its own grant; the
+   * unused refresh token tells when it was last used.
+   */
+  public async connections(userId: UserId) {
+    await this.#requirePerson(userId);
+    const reads = this.#database.reads;
+    const now = Date.now();
+    const [grants, tokens, applications, { items: resources }] = await Promise.all([
+      list(reads, "Grant", userId),
+      list(reads, "RefreshToken", userId),
+      this.listApplications(),
+      this.listResources(),
+    ]);
+    const newest = new Map<string, { readonly iat: number; readonly exp: number }>();
+    for (const token of tokens) {
+      const payload = recordPayload<{ readonly iat: number; readonly exp: number }>(token);
+      if (token.grantId === undefined || !isCurrent(token, now)) continue;
+      if (payload.iat >= (newest.get(token.grantId)?.iat ?? 0)) newest.set(token.grantId, payload);
+    }
+    const names = new Map(applications.items.map(({ clientId, name }) => [clientId, name]));
+    const items = await Promise.all(grants.flatMap((grant) => {
+      const token = newest.get(grant.id);
+      if (token === undefined || !isCurrent(grant, now)) return [];
+      const { clientId, iat, exp, resources: granted = {}, rar = [] } = recordPayload<GrantPayload>(grant);
+      return [(async () => ({
+        id: grant.id,
+        clientId,
+        clientName: names.get(clientId) ?? clientId,
+        resources: await Promise.all(Object.entries(granted).map(async ([resource, scope]) => {
+          const name = resources.find((item) => item.resource === resource)?.name ??
+            (await this.resourceByIndicator(resource))?.name;
+          return {
+            ...(name === undefined ? {} : { name }),
+            resource,
+            scopes: scope.split(" "),
+            authorizationDetails: rar
+              .filter(({ locations }) => locations.includes(resource))
+              .map(({ type, identifier, actions }) => ({ type, identifier, actions })),
+          };
+        })),
+        createdAt: instant(iat),
+        lastUsedAt: instant(token.iat),
+        expiresAt: instant(Math.min(token.exp, exp)),
+        endsAt: instant(exp),
+      }))()];
+    }));
+    return { items: items.sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)) };
+  }
+
+  /** No new tokens for this connection. Others of the same application stay. */
+  public async endConnection(actor: UserId, userId: UserId, id: string): Promise<void> {
+    await this.#write(actor, async (repositories, now) => {
+      const store = repositories.oauthArtifacts;
+      const grant = await store.find("Grant", id);
+      if (grant === null || grant.accountId !== userId)
+        throw new IdentityServiceError("not_found", "Connection was not found");
+      await store.revokeByGrantId(id);
+      await store.destroy("Grant", id);
+      await repositories.audit.append({
+        id: identityId<"audit-event">(randomUUID()), actorId: actor, subjectId: userId,
+        type: "identity.connection.ended", occurredAt: now,
+        data: { clientId: recordPayload<GrantPayload>(grant).clientId, connection: id },
+      });
+    });
   }
 
   public async setAccessMode(actor: UserId, name: string, mode: unknown) {
