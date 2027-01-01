@@ -24,6 +24,7 @@ idctl resource add --as you@example.com \
 | `scopes` | `--scopes` | Every scope the API understands. `openid`, `profile`, `email` and `offline_access` are reserved. |
 | `serviceAccountScopes` | `--service-account-scopes` | Scopes that may be given to machine clients. Defaults to all scopes; an empty list forbids machine access. |
 | `dynamicClientScopes` | `--dynamic-client-scopes` | Scopes self-registered clients may receive. Defaults to none. |
+| `authorizationDetails` | `--authorization-details-type`, `--authorization-options-url` | Lets people [select what each connection may access](#selection-per-connection). `null` or `--no-authorization-details` turns it off. |
 
 Change it with `idctl resource update` or `PATCH /v1/resources/{name}`. A list
 you pass replaces the whole list.
@@ -56,6 +57,8 @@ audience.
 | `client_id` | The client that obtained the token. |
 | `aud` | The resource's audience. |
 | `scope` | Granted scopes. |
+| `authorization_details` | What this connection may access, only with [selection per connection](#selection-per-connection). |
+| `grant_id` | The connection the token belongs to, present together with `authorization_details`. Tells connections of one client apart; grants nothing by itself. |
 | `auth_ver` | Authentication version of a person's account (see below). |
 | `jti`, `iat`, `exp` | Token ID and times. |
 
@@ -97,6 +100,98 @@ def verify(token: str) -> dict:
         options={"require": ["exp", "iat", "sub", "aud", "iss"]},
     )
 ```
+
+## Selection per connection
+
+Scopes say what a client may do everywhere. With authorization details
+([RFC 9396](https://www.rfc-editor.org/rfc/rfc9396)) a person also selects
+*where*: which folders, projects or accounts one connection may reach. Two
+connections of the same application can have different selections, even in the
+same browser.
+
+Give the resource a details type and an options URL:
+
+```sh
+idctl resource update --as you@example.com --name notes \
+  --authorization-details-type https://notes.example.com/authorization/folder \
+  --authorization-options-url https://notes.example.com/authorization-options/v1
+```
+
+The type is an identifier the API defines, usually a URL below its own domain.
+Clients do not need to know it: the consent page shows one checkbox per entry,
+and nothing is checked in advance.
+
+### The options URL
+
+While the consent page is shown and when it is submitted, the provider calls the
+options URL with `GET` and a bearer token that names the person. The API answers
+with the entries that person can share:
+
+```json
+[
+  { "identifier": "f-17", "name": "Travel", "actions": ["read", "write"] },
+  { "identifier": "f-42", "name": "Recipes", "actions": ["read"] }
+]
+```
+
+- `identifier` never changes and ends up in the token. `name` is only shown.
+- `actions` are levels in ascending order; each one includes those before it.
+  The person chooses the highest level per entry. An action is offered only if
+  the client was granted a scope ending in `:<action>`, for example
+  `notes:write`.
+- Answer `403` for a person the API does not know and `[]` for one who has
+  nothing to share. Redirects are not followed; the answer must arrive within 5
+  seconds and have at most 500 entries and 256 KiB.
+
+Validate that bearer token like any other access token with these values, and
+accept it at no other URL:
+
+| Claim | Content |
+| --- | --- |
+| `aud` | The options URL |
+| `client_id` | The issuer |
+| `scope` | `authorization-options:read` |
+| `exp` | At most 60 seconds after `iat` |
+
+If the API does not answer, no connection can be created, and the person is asked
+to try again. Existing connections keep working.
+
+### The access token
+
+```json
+"authorization_details": [{
+  "type": "https://notes.example.com/authorization/folder",
+  "locations": ["https://notes.example.com/mcp"],
+  "identifier": "f-17",
+  "actions": ["read", "write"]
+}],
+"grant_id": "…"
+```
+
+The API must
+
+1. reject the token if `authorization_details` is missing, empty, or contains an
+   unknown type, location, field or action;
+2. allow only what the details **and** the person's current rights in the API
+   permit. The selection never adds rights, and a right taken away in the API ends
+   at once;
+3. apply this to everything, including search results, lists, counts and direct
+   identifiers.
+
+`@nightmoss-identity/token-validation` returns the details as
+`principal.authorizationDetails`.
+
+A client may send `authorization_details` itself. The consent page then offers only
+those entries. In a token request the parameter narrows the selection for
+that one token; asking for more fails with `invalid_authorization_details`.
+
+### Changing it later
+
+A connection keeps its selection until it ends; to change it, connect again.
+Turning the selection on, or changing the type or the resource URL, ends the
+existing connections to this resource at their next refresh: a stored selection
+never applies to something else. Machine clients get no tokens for such a
+resource.
 
 ## Revocation
 

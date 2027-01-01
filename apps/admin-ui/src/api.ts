@@ -128,6 +128,7 @@ export interface Resource {
   scopes: string[];
   serviceAccountScopes: string[];
   dynamicClientScopes: string[];
+  authorizationDetails?: { type: string; optionsUrl: string };
   source: "managed" | "builtin";
   version?: number;
 }

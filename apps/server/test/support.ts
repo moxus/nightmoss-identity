@@ -149,6 +149,8 @@ export const signIn = async (
     readonly resource?: string;
     readonly clientSecret?: string;
     readonly prompt?: string;
+    /** What is checked on the consent page. */
+    readonly selection?: Record<string, string>;
     readonly beforeExchange?: () => Promise<void>;
   },
 ) => {
@@ -203,7 +205,7 @@ export const signIn = async (
       headers: { cookie: cookie(), ...form({}).headers },
       payload: new URLSearchParams({
         csrf: csrf(response.body),
-        ...(isLogin ? { login: ADMIN.login, password: ADMIN.password } : {}),
+        ...(isLogin ? { login: ADMIN.login, password: ADMIN.password } : input.selection),
       }).toString(),
     });
     take(submitted.headers["set-cookie"]);

@@ -64,7 +64,7 @@
     loadingResources = true;
     resourceError = undefined;
     try {
-      resources = (await api<Page<Resource>>("resources")).items.filter((item) => item.serviceAccountScopes.length > 0);
+      resources = (await api<Page<Resource>>("resources")).items.filter((item) => item.serviceAccountScopes.length > 0 && !item.authorizationDetails);
     } catch (reason) {
       resourceError = reason;
     } finally {

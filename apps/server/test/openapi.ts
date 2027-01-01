@@ -26,12 +26,21 @@ const version: Schema = { type: "integer", minimum: 0 };
 const scope: Schema = { type: "string", pattern: "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$" };
 const scopes: Schema = { type: "array", items: scope };
 
+const authorizationDetails = (type: unknown): Schema => ({
+  ...object({
+    type: { type: "string", minLength: 1, maxLength: 2048 },
+    optionsUrl: { type: "string", format: "uri", maxLength: 2048 },
+  }),
+  type,
+});
+
 const resourceFields: Schema = {
   resource: { type: "string", format: "uri" },
   audience: { type: "string", minLength: 1 },
   scopes: { ...scopes, minItems: 1 },
   serviceAccountScopes: scopes,
   dynamicClientScopes: scopes,
+  authorizationDetails: authorizationDetails(["object", "null"]),
 };
 const applicationFields: Schema = {
   name: { type: "string", minLength: 1 },
@@ -42,7 +51,8 @@ const applicationFields: Schema = {
 };
 const resource = object({
   name: { type: "string" }, resource: { type: "string" }, audience: { type: "string" },
-  scopes: strings, serviceAccountScopes: strings, dynamicClientScopes: strings, source, version,
+  scopes: strings, serviceAccountScopes: strings, dynamicClientScopes: strings,
+  authorizationDetails: authorizationDetails("object"), source, version,
 }, ["name", "resource", "audience", "scopes", "serviceAccountScopes", "dynamicClientScopes", "source"]);
 const application = object({
   clientId: { type: "string" }, name: { type: "string" }, applicationType: { enum: ["web", "native"] },

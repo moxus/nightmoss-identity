@@ -1,3 +1,7 @@
+import {
+  authorizationDetailsProblem,
+  type AuthorizationDetailsConfiguration,
+} from "@nightmoss-identity/identity-oidc";
 import { IdentityServiceError } from "@nightmoss-identity/identity-services";
 
 /** A protected API that accepts access tokens from this issuer. */
@@ -14,6 +18,8 @@ export interface ResourceConfig {
   readonly serviceAccountScopes: readonly string[];
   /** Scopes self-registered clients (DCR / CIMD) may be given. Default: none. */
   readonly dynamicClientScopes: readonly string[];
+  /** Present when people select what each connection may access (RFC 9396). */
+  readonly authorizationDetails?: AuthorizationDetailsConfiguration;
 }
 
 /** An application registered by an administrator (never self-registered). */
@@ -62,7 +68,30 @@ const requireAbsoluteUrl = (value: string, field: string): void => {
     throw invalid(`${field} must not contain credentials or a fragment`);
 };
 
-export const parseResource = (source: Fields): ResourceConfig => {
+/** `null` turns the selection off. */
+const parseAuthorizationDetails = (
+  value: unknown,
+  allowLoopbackHttp: boolean,
+): AuthorizationDetailsConfiguration | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value))
+    throw invalid("authorizationDetails must be an object or null");
+  const { type, optionsUrl, ...others } = value as Fields;
+  if (Object.keys(others).length > 0)
+    throw invalid("authorizationDetails accepts only type and optionsUrl");
+  const details = {
+    type: string(type, "authorizationDetails.type"),
+    optionsUrl: string(optionsUrl, "authorizationDetails.optionsUrl"),
+  };
+  const problem = authorizationDetailsProblem(details, allowLoopbackHttp);
+  if (problem !== undefined) throw invalid(problem);
+  return details;
+};
+
+export const parseResource = (
+  source: Fields,
+  allowLoopbackHttp = false,
+): ResourceConfig => {
   const name = string(source.name, "name");
   if (!NAME.test(name))
     throw invalid(
@@ -85,6 +114,10 @@ export const parseResource = (source: Fields): ResourceConfig => {
         );
     return selected;
   };
+  const authorizationDetails = parseAuthorizationDetails(
+    source.authorizationDetails,
+    allowLoopbackHttp,
+  );
   return {
     name,
     resource,
@@ -92,6 +125,7 @@ export const parseResource = (source: Fields): ResourceConfig => {
     scopes,
     serviceAccountScopes: subset("serviceAccountScopes", scopes),
     dynamicClientScopes: subset("dynamicClientScopes", []),
+    ...(authorizationDetails === undefined ? {} : { authorizationDetails }),
   };
 };
 

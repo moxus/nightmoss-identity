@@ -23,6 +23,9 @@
   let name = $state("");
   let url = $state("");
   let audience = $state("");
+  let selecting = $state(false);
+  let detailsType = $state("");
+  let optionsUrl = $state("");
   let removing: string | undefined = $state();
   let newScope = $state("");
   let scopeError = $state("");
@@ -37,6 +40,13 @@
     if (url.trim() !== selected.resource) lines.push("Change the resource URL to " + url.trim());
     if ((audience.trim() || url.trim()) !== selected.audience)
       lines.push("Change the token audience to " + (audience.trim() || url.trim()));
+    const details = selected.authorizationDetails;
+    if (!selecting && details) lines.push("Stop asking people to select what a connection may access");
+    if (selecting && !details) lines.push("Ask people to select what each connection may access. Existing connections must sign in again");
+    if (selecting && details && detailsType.trim() !== details.type)
+      lines.push("Change the details type to " + detailsType.trim() + ". Existing connections must sign in again");
+    if (selecting && details && optionsUrl.trim() !== details.optionsUrl)
+      lines.push("Change the options URL to " + optionsUrl.trim());
     for (const name of new Set([...selected.scopes, ...scopes.map((row) => row.name)])) {
       const row = scopes.find((item) => item.name === name);
       if (!row) {
@@ -74,6 +84,9 @@
       dynamic: selected?.dynamicClientScopes.includes(scope) ?? false,
       machine: selected?.serviceAccountScopes.includes(scope) ?? false,
     })) ?? [];
+    selecting = selected?.authorizationDetails !== undefined;
+    detailsType = selected?.authorizationDetails?.type ?? "";
+    optionsUrl = selected?.authorizationDetails?.optionsUrl ?? "";
     newScope = "";
     scopeError = "";
     saveError = undefined;
@@ -124,6 +137,7 @@
       scopes: scopes.map((row) => row.name),
       dynamicClientScopes: scopes.filter((row) => row.dynamic).map((row) => row.name),
       serviceAccountScopes: scopes.filter((row) => row.machine).map((row) => row.name),
+      authorizationDetails: selecting ? { type: detailsType.trim(), optionsUrl: optionsUrl.trim() } : null,
     };
     try {
       const previous = selected;
@@ -220,6 +234,15 @@
         </div>
         {#if scopeError}<p role="alert">{scopeError}</p>{/if}
       </fieldset>
+      <fieldset class="scope-options">
+        <legend>Selection per connection</legend>
+        <p>The consent page lists what the person can share, for example folders or projects, and each connection gets only what is checked. The API has to provide that list.</p>
+        <label><input type="checkbox" bind:checked={selecting} /> People select what each connection may access</label>
+        {#if selecting}
+          <label>Authorization details type <input required maxlength="2048" placeholder="https://api.example.com/authorization/folder" bind:value={detailsType} /></label>
+          <label>Options URL <input type="url" required maxlength="2048" placeholder="https://api.example.com/authorization-options/v1" bind:value={optionsUrl} /></label>
+        {/if}
+      </fieldset>
       {#if selected && changes.length}
         <section aria-label="Pending changes" class="notice">
           <h2>Pending changes</h2>
@@ -237,6 +260,10 @@
         <dt>Resource URL</dt><dd><code>{selected.resource}</code></dd>
         <dt>Token audience</dt><dd><code>{selected.audience}</code></dd>
         <dt>Source</dt><dd>{sourceLabel[selected.source]}</dd>
+        {#if selected.authorizationDetails}
+          <dt>Selection per connection</dt><dd><code>{selected.authorizationDetails.type}</code></dd>
+          <dt>Options URL</dt><dd><code>{selected.authorizationDetails.optionsUrl}</code></dd>
+        {/if}
       </dl>
     {/if}
     {#if selected.source !== "builtin"}

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { buildServer } from "../src/app.js";
 import {
   administratorToken,
+  assignTestResource,
   bootstrap,
   claims,
   clientCredentials,
@@ -323,4 +324,60 @@ test("administrator branding API updates live interactions and persists override
   assert.equal((await other.app.inject({ method: "DELETE", url, headers })).statusCode, 204);
   assert.deepEqual((await other.app.inject({ url, headers })).json(), {});
   assert.ok(!(await h.app.inject(interaction)).body.includes("--primary: #620099"));
+});
+
+test("an administrator turns the selection per connection on and off", async (t) => {
+  const details = {
+    type: "https://orders.example.test/authorization/region",
+    optionsUrl: "https://orders.example.test/authorization-options/v1",
+  };
+  const resource = "https://orders.example.test/api";
+  const harness = await start(t, {
+    fetch: async (url) => {
+      assert.equal(String(url), details.optionsUrl);
+      return Response.json([
+        { identifier: "north", name: "North", actions: ["read"] },
+        { identifier: "south", name: "South", actions: ["read"] },
+      ]);
+    },
+  });
+  await bootstrap(harness);
+  const headers = { authorization: `Bearer ${await administratorToken(harness)}` };
+  const url = `${harness.base}/v1/resources/orders`;
+  const change = async (payload: object, expected = 200) => {
+    const response = await harness.app.inject({ method: "PATCH", url, headers, payload });
+    assert.equal(response.statusCode, expected, response.body);
+    return response.json() as Record<string, unknown>;
+  };
+  const account = await harness.app.inject({ method: "POST", url: `${harness.base}/v1/service-accounts`, headers, payload: { displayName: "Import" } });
+  const createMachine = () => harness.app.inject({
+    method: "POST", url: `${harness.base}/v1/service-accounts/${account.json().id}/clients`, headers,
+    payload: { resource: "orders", clientName: "Import", scopes: ["orders:read"] },
+  });
+  const machine = (await createMachine()).json();
+  const machineToken = () => clientCredentials(harness, machine, { resource, scope: "orders:read" });
+  assert.equal((await machineToken()).statusCode, 200);
+  await change({ authorizationDetails: { ...details, optionsUrl: "http://orders.example.test/options" } }, 400);
+  assert.deepEqual((await change({ authorizationDetails: details })).authorizationDetails, details);
+  assert.deepEqual((await change({ audience: "orders" })).authorizationDetails, details, "other changes keep it");
+  assert.equal((await createMachine()).statusCode, 400);
+  assert.equal((await machineToken()).json().error, "invalid_target");
+  await assignTestResource(harness, "orders");
+
+  const login = (selection?: Record<string, string>) => signIn(harness, {
+    clientId: "orders-spa",
+    redirectUri: "https://orders.example.test/callback",
+    scope: "openid orders:read",
+    resource,
+    ...(selection === undefined ? {} : { selection }),
+  });
+  const south = JSON.stringify([resource, "south"]);
+  const selected = claims((await login({ entry: south, [`level ${south}`]: "read" })).access_token!);
+  assert.deepEqual(selected.authorization_details, [
+    { type: details.type, locations: [resource], identifier: "south", actions: ["read"] },
+  ]);
+
+  assert.equal("authorizationDetails" in (await change({ authorizationDetails: null })), false);
+  const open = claims((await login()).access_token!);
+  assert.equal("authorization_details" in open, false);
 });

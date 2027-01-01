@@ -87,7 +87,11 @@ Resources
         [--service-account-scopes <a,b>] [--dynamic-client-scopes <a,b>]
         The audience defaults to the URL. Service accounts may use every scope
         and self-registered clients none unless you say otherwise.
+        [--authorization-details-type <type> --authorization-options-url <url>]
+        With the last two, people select on the consent page what each
+        connection may access. docs/resource-servers.md describes it.
   resource update --name <name> [the options of resource add]
+        [--no-authorization-details]
         Scope options replace the whole list; "" empties it.
 
 Machine-to-machine
@@ -128,6 +132,8 @@ const RESOURCE_OPTIONS = [
   "scopes",
   "service-account-scopes",
   "dynamic-client-scopes",
+  "authorization-details-type",
+  "authorization-options-url",
 ];
 const APPLICATION_OPTIONS = [
   "client-id",
@@ -157,7 +163,7 @@ const COMMANDS: Readonly<Record<string, readonly string[]>> = {
   "resource access": ["resource", "mode"],
   "resource list": [],
   "resource add": RESOURCE_OPTIONS,
-  "resource update": RESOURCE_OPTIONS,
+  "resource update": [...RESOURCE_OPTIONS, "no-authorization-details"],
   "application list": [],
   "application add": [...APPLICATION_OPTIONS, "confidential"],
   "application update": [
@@ -188,6 +194,7 @@ const SWITCHES = new Set([
   "public",
   "reset",
   "no-post-logout-redirect-uris",
+  "no-authorization-details",
 ]);
 const REPEATABLE = new Set(["redirect-uri", "post-logout-redirect-uri"]);
 
@@ -416,6 +423,18 @@ const execute = async (
       throw new UsageError(`"${user.id}" is not a service account`);
     return user.id;
   };
+  const authorizationDetails = () => {
+    const type = options.optional("authorization-details-type");
+    const optionsUrl = options.optional("authorization-options-url");
+    const remove = options.has("no-authorization-details");
+    if (type === undefined && optionsUrl === undefined)
+      return remove ? null : undefined;
+    if (type === undefined || optionsUrl === undefined || remove)
+      throw new UsageError(
+        "--authorization-details-type and --authorization-options-url belong together and exclude --no-authorization-details",
+      );
+    return { type, optionsUrl };
+  };
   const resourceFields = () =>
     given({
       resource: options.optional("url"),
@@ -423,6 +442,7 @@ const execute = async (
       scopes: options.list("scopes"),
       serviceAccountScopes: options.list("service-account-scopes"),
       dynamicClientScopes: options.list("dynamic-client-scopes"),
+      authorizationDetails: authorizationDetails(),
     });
   const applicationFields = () =>
     given({

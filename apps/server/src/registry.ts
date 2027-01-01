@@ -52,6 +52,7 @@ const RESOURCE_FIELDS = [
   "scopes",
   "serviceAccountScopes",
   "dynamicClientScopes",
+  "authorizationDetails",
 ];
 const APPLICATION_FIELDS = [
   "name",
@@ -440,7 +441,10 @@ export class IdentityRegistry {
         values.version,
       );
       const { version: _version, ...fields } = values;
-      const resource = parseResource({ ...prior, ...fields, name: id });
+      const resource = parseResource(
+        { ...prior, ...fields, name: id },
+        new URL(this.#config.issuer).protocol === "http:",
+      );
       if (new URL(resource.resource).href.includes("#"))
         throw invalid("Resource URL cannot contain a fragment");
       if (resource.audience.length > 2048 || resource.resource.length > 2048)

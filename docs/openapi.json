@@ -1897,6 +1897,26 @@
                               "type": "string"
                             }
                           },
+                          "authorizationDetails": {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 2048
+                              },
+                              "optionsUrl": {
+                                "type": "string",
+                                "format": "uri",
+                                "maxLength": 2048
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "optionsUrl"
+                            ],
+                            "additionalProperties": false
+                          },
                           "source": {
                             "enum": [
                               "managed",
@@ -2057,6 +2077,29 @@
                       "type": "string",
                       "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$"
                     }
+                  },
+                  "authorizationDetails": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      },
+                      "optionsUrl": {
+                        "type": "string",
+                        "format": "uri",
+                        "maxLength": 2048
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "optionsUrl"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -2103,6 +2146,26 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "authorizationDetails": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        },
+                        "optionsUrl": {
+                          "type": "string",
+                          "format": "uri",
+                          "maxLength": 2048
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "optionsUrl"
+                      ],
+                      "additionalProperties": false
                     },
                     "source": {
                       "enum": [
@@ -2269,6 +2332,29 @@
                       "type": "string",
                       "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$"
                     }
+                  },
+                  "authorizationDetails": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      },
+                      "optionsUrl": {
+                        "type": "string",
+                        "format": "uri",
+                        "maxLength": 2048
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "optionsUrl"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [],
@@ -2312,6 +2398,26 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "authorizationDetails": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        },
+                        "optionsUrl": {
+                          "type": "string",
+                          "format": "uri",
+                          "maxLength": 2048
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "optionsUrl"
+                      ],
+                      "additionalProperties": false
                     },
                     "source": {
                       "enum": [

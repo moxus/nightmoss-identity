@@ -93,7 +93,13 @@ export const openDirectory = async (
     const serviceAccounts = createServiceAccountService(database, {
       async findResource(name, repositories) {
         const resource = await registry.resourceByName(name, repositories);
-        if (resource === undefined || resource.serviceAccountScopes.length === 0) return undefined;
+        // Nobody can select anything for a machine client.
+        if (
+          resource === undefined ||
+          resource.authorizationDetails !== undefined ||
+          resource.serviceAccountScopes.length === 0
+        )
+          return undefined;
         return { resource: resource.resource, scopes: resource.serviceAccountScopes };
       },
     });
@@ -182,7 +188,7 @@ export const initializeIdentity = async (
         refreshTokenTtlSeconds: config.refreshTokenTtlSeconds,
         grantTtlSeconds: config.grantTtlSeconds,
         audit,
-        ...(fetch === undefined ? {} : { fetch }),
+        ...(fetch === undefined ? {} : { fetch, authorizationOptionsFetch: fetch }),
       },
     );
     const sweep = (): void => {

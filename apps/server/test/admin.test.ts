@@ -151,6 +151,17 @@ test("idctl changes resources, people and the administrator role, and reads the 
   );
   assert.deepEqual([resource.scopes, resource.serviceAccountScopes, resource.dynamicClientScopes], [["a", "b"], [], ["a"]]);
 
+  const details = { type: "https://orders.example.test/region", optionsUrl: "https://orders.example.test/options" };
+  const selecting = admin<Record<string, unknown>>(
+    "resource", "update", "--name", "orders",
+    "--authorization-details-type", details.type, "--authorization-options-url", details.optionsUrl,
+  );
+  assert.deepEqual([selecting.authorizationDetails, selecting.scopes], [details, ["a", "b"]]);
+  const half = ["resource", "update", "--name", "orders", "--as", ADMIN.login, "--authorization-details-type", details.type];
+  assert.equal(idctl(half).status, 2);
+  assert.equal(idctl([...half, "--no-authorization-details"]).status, 2);
+  assert.equal("authorizationDetails" in admin<object>("resource", "update", "--name", "orders", "--no-authorization-details"), false);
+
   const last = idctl(["user", "demote", "--login", ADMIN.login, "--as", ADMIN.login]);
   assert.equal(last.status, 1, last.stdout);
   const added = admin<{ setupCredential: string }>("user", "add", "--login", "grace@example.test", "--name", "Grace");

@@ -29,6 +29,11 @@
   only (no loopback, private or link-local targets, checked at connect time),
   without following redirects, with a size and time limit. One address can cause
   30 fetches a minute; at most 500 documents are kept in memory.
+- With [selection per connection](resource-servers.md#selection-per-connection),
+  every connection has its own grant. Entries are checked against a fresh list
+  from the API when the consent page is submitted, and a resource with this
+  setting never gets a token without a selection. The list is fetched from a URL
+  an administrator configures, with a 60-second token valid only there.
 - Redirect URIs match exactly; self-registered clients and clients with a
   metadata document may only use loopback addresses, HTTPS, or the allowed private
   schemes. Their post-logout addresses must share an origin with a redirect URI.

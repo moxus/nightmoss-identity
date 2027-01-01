@@ -1215,6 +1215,10 @@ export const createIdentityOidcRuntime = (
             : undefined;
           let grantable = resource.scopes;
           if ((client?.grantTypes ?? []).includes("client_credentials")) {
+            if (resource.authorizationDetails !== undefined)
+              throw new errors.InvalidTarget(
+                "this resource requires a selection by a person",
+              );
             const serviceAccountId = managedServiceAccountId(client);
             // A resource keeps its earlier URLs, so the credential and the
             // request may name the same resource differently.
