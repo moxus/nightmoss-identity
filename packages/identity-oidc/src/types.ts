@@ -131,7 +131,16 @@ export interface IdentityOidcOptions {
   readonly findManagedResource?: (indicator: string) => Promise<IdentityResourceServer | undefined>;
   readonly listManagedResources?: () => Promise<readonly IdentityResourceServer[]>;
   readonly accessTokenTtlSeconds?: number;
+  /**
+   * How long a connection may stay unused: every refresh issues a new refresh
+   * token with this lifetime. Defaults to 30 days.
+   */
   readonly refreshTokenTtlSeconds?: number;
+  /**
+   * How long a connection lasts after consent, however often it is refreshed.
+   * At least `refreshTokenTtlSeconds`. Defaults to one year.
+   */
+  readonly grantTtlSeconds?: number;
   readonly allowDynamicRegistration?: boolean;
   /** Enables Client ID Metadata Document clients. Defaults to true. */
   readonly allowClientMetadataDocuments?: boolean;

@@ -148,6 +148,7 @@ export const signIn = async (
     readonly scope: string;
     readonly resource?: string;
     readonly clientSecret?: string;
+    readonly prompt?: string;
     readonly beforeExchange?: () => Promise<void>;
   },
 ) => {
@@ -171,6 +172,7 @@ export const signIn = async (
     code_challenge: sha256(VERIFIER),
     code_challenge_method: "S256",
     ...(input.resource === undefined ? {} : { resource: input.resource }),
+    ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
   }).toString()}`;
   let code: string | null = null;
   for (let step = 0; step < 12 && code === null; step += 1) {

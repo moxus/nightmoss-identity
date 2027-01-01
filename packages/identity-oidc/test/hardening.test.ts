@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { withHashedTokenIds } from "../src/secrets.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
@@ -1178,4 +1178,127 @@ test("a sign-in that cannot continue answers with a page that says how to go on"
   for (let index = 0; index < 12 && limited.statusCode !== 429; index += 1)
     limited = await post("/login", { csrf: "stale" });
   readable(limited, 429);
+});
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
+
+/** Connects a self-registered client at day 0 of a clock the test moves. */
+const connect = async (
+  t: TestContext,
+  extra: Partial<IdentityOidcOptions> = {},
+) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2030-01-01T00:00:00Z") });
+  const connectedAt = Date.now();
+  const artifacts = new InMemoryOidcArtifactStore();
+  const app = await start(t, artifacts, {
+    refreshTokenTtlSeconds: 30 * 24 * 60 * 60,
+    ...extra,
+  });
+  const redirectUri = "https://client.example/callback";
+  const registered = await register(app, {
+    redirect_uris: [redirectUri],
+    application_type: "web",
+  });
+  const clientId = String(registered.json().client_id);
+  const consent = await reachConsent(
+    app,
+    authorizationUrl({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: "app:read offline_access",
+      resource: MCP,
+      prompt: "consent",
+    }),
+  );
+  const { token } = await finish(app, consent, clientId, redirectUri);
+  let refreshToken = token["refresh_token"] ?? "";
+  const post = (path: string, values: Record<string, string>) =>
+    app.inject({
+      method: "POST",
+      url: `/identity/${path}`,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({ client_id: clientId, ...values }).toString(),
+    });
+  const stored = await artifacts.find(
+    "RefreshToken",
+    `h1.${createHash("sha256").update(refreshToken).digest("base64url")}`,
+  );
+  assert.ok(stored);
+  return {
+    artifacts,
+    clientId,
+    grantId: String(stored.payload.grantId),
+    async refreshOnDay(day: number) {
+      t.mock.timers.setTime(connectedAt + day * DAY_MS);
+      const response = await post("token", {
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        resource: MCP,
+      });
+      if (response.statusCode === 200)
+        refreshToken = String(response.json().refresh_token);
+      return response;
+    },
+    revoke: () => post("token/revocation", { token: refreshToken }),
+  };
+};
+
+test("a connection in use lasts until one year after consent", async (t) => {
+  const connection = await connect(t);
+  for (let day = 20; day <= 360; day += 20) {
+    const refreshed = await connection.refreshOnDay(day);
+    assert.equal(refreshed.statusCode, 200, `day ${day}: ${refreshed.body}`);
+  }
+  assert.equal((await connection.refreshOnDay(364.9)).statusCode, 200);
+  const ended = await connection.refreshOnDay(365.1);
+  assert.equal(ended.statusCode, 400, ended.body);
+  assert.equal(ended.json().error, "invalid_grant");
+});
+
+test("a connection ends after the refresh token lifetime without use", async (t) => {
+  const connection = await connect(t);
+  assert.equal((await connection.refreshOnDay(20)).statusCode, 200);
+  assert.equal((await connection.refreshOnDay(49.9)).statusCode, 200);
+  const ended = await connection.refreshOnDay(80);
+  assert.equal(ended.statusCode, 400, ended.body);
+  assert.equal(ended.json().error, "invalid_grant");
+});
+
+test("a self-registered client outlives its refresh token", async (t) => {
+  const connection = await connect(t);
+  // Too soon after the sign-in for the client to be renewed again.
+  assert.equal((await connection.refreshOnDay(0.9)).statusCode, 200);
+  const refreshed = await connection.refreshOnDay(30.8);
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+  // The client is still known when the token has run out.
+  const ended = await connection.refreshOnDay(60.9);
+  assert.equal(ended.json().error, "invalid_grant", ended.body);
+});
+
+test("revoking a long-lived connection removes its grant", async (t) => {
+  const connection = await connect(t);
+  for (const day of [20, 40])
+    assert.equal((await connection.refreshOnDay(day)).statusCode, 200);
+  assert.ok(await connection.artifacts.find("Grant", connection.grantId));
+  assert.equal((await connection.revoke()).statusCode, 200);
+  assert.equal(await connection.artifacts.find("Grant", connection.grantId), null);
+  assert.equal((await connection.refreshOnDay(41)).json().error, "invalid_grant");
+});
+
+test("the maximum connection lifetime is configurable but not below the refresh token's", async (t) => {
+  const connection = await connect(t, { grantTtlSeconds: 40 * 24 * 60 * 60 });
+  assert.equal((await connection.refreshOnDay(20)).statusCode, 200);
+  assert.equal((await connection.refreshOnDay(39)).statusCode, 200);
+  assert.equal((await connection.refreshOnDay(41)).json().error, "invalid_grant");
+
+  for (const grantTtlSeconds of [15 * 60 - 1, 3_600.5, Number.NaN])
+    assert.throws(
+      () =>
+        createIdentityOidcRuntime(
+          accounts,
+          new InMemoryOidcArtifactStore(),
+          options({ grantTtlSeconds }),
+        ),
+      /grantTtlSeconds/u,
+    );
 });

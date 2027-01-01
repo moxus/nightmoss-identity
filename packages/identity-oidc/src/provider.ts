@@ -149,6 +149,7 @@ const keyedLock = () => {
   };
 };
 
+const DAY_SECONDS = 24 * 60 * 60;
 const MANAGED_BY_IDENTITY = "identity-management";
 const MANAGED_APPLICATION = "identity-application";
 
@@ -260,6 +261,17 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
       "Identity unusedDynamicClientTtlSeconds must be an integer of at least 60",
     );
   }
+  const refreshTokenTtlSeconds =
+    options.refreshTokenTtlSeconds ?? 30 * DAY_SECONDS;
+  const grantTtlSeconds = options.grantTtlSeconds ?? 365 * DAY_SECONDS;
+  if (
+    !Number.isSafeInteger(grantTtlSeconds) ||
+    grantTtlSeconds < refreshTokenTtlSeconds
+  ) {
+    throw new TypeError(
+      "Identity grantTtlSeconds must be an integer of at least refreshTokenTtlSeconds",
+    );
+  }
   const loginFailureLimit = options.loginFailureLimit ?? 10;
   if (!Number.isSafeInteger(loginFailureLimit) || loginFailureLimit < 3) {
     throw new TypeError(
@@ -294,7 +306,8 @@ const normalizeOptions = (options: IdentityOidcOptions) => {
     requireSecondFactor: options.requireSecondFactor ?? false,
     loginFailureLimit,
     accessTokenTtlSeconds: options.accessTokenTtlSeconds ?? 10 * 60,
-    refreshTokenTtlSeconds: options.refreshTokenTtlSeconds ?? 14 * 24 * 60 * 60,
+    refreshTokenTtlSeconds,
+    grantTtlSeconds,
     allowDynamicRegistration: options.allowDynamicRegistration ?? true,
     allowClientMetadataUrl: options.allowClientMetadataUrl ?? (() => true),
     // Client metadata URLs come from untrusted parties: fetch them only
@@ -1101,7 +1114,8 @@ export const createIdentityOidcRuntime = (
       AccessToken: options.accessTokenTtlSeconds,
       ClientCredentials: options.accessTokenTtlSeconds,
       AuthorizationCode: 60,
-      Grant: options.refreshTokenTtlSeconds,
+      // Refreshing never extends the grant, so this ends every connection.
+      Grant: options.grantTtlSeconds,
       IdToken: options.accessTokenTtlSeconds,
       Interaction: 15 * 60,
       RefreshToken: options.refreshTokenTtlSeconds,
@@ -1159,17 +1173,19 @@ export const createIdentityOidcRuntime = (
   const provider = new Provider(options.issuer, configuration);
   provider.proxy = true;
   const callback = provider.callback();
-  // Self-registered clients expire unless somebody actually uses them.
+  // Self-registered clients expire unless somebody actually uses them. They
+  // are renewed at most once a day, so one day more than a refresh token lasts
+  // is the minimum; the second day is a margin.
   const usedDynamicClientTtlSeconds = Math.max(
-    options.refreshTokenTtlSeconds,
-    30 * 24 * 60 * 60,
+    options.refreshTokenTtlSeconds + 2 * DAY_SECONDS,
+    30 * DAY_SECONDS,
   );
   const keepDynamicClient = async (clientId: string): Promise<void> => {
     const stored = await artifacts.find("Client", clientId);
     if (stored === null || stored.expiresAt === undefined) return;
     const wanted = Date.now() + usedDynamicClientTtlSeconds * 1_000;
     // Avoid a write per token request: renew at most once a day.
-    if (stored.expiresAt.getTime() > wanted - 24 * 60 * 60 * 1_000) return;
+    if (stored.expiresAt.getTime() > wanted - DAY_SECONDS * 1_000) return;
     await artifacts.upsert({
       model: "Client",
       id: clientId,

@@ -31,6 +31,7 @@ export interface IdentityServerConfig {
   readonly requireSecondFactor: boolean;
   readonly accessTokenTtlSeconds: number;
   readonly refreshTokenTtlSeconds: number;
+  readonly grantTtlSeconds: number;
   readonly signingKeyStagingSeconds: number;
   readonly signingKeyVerificationSeconds: number;
 }
@@ -150,6 +151,26 @@ export const loadConfig = (
       "IDENTITY_NATIVE_REDIRECT_SCHEMES must be a comma-separated list of app URI schemes",
     );
 
+  const refreshTokenTtlSeconds = integer(
+    "IDENTITY_REFRESH_TOKEN_TTL_SECONDS",
+    environment.IDENTITY_REFRESH_TOKEN_TTL_SECONDS,
+    30 * 24 * 60 * 60,
+    5 * 60,
+    90 * 24 * 60 * 60,
+  );
+  const grantTtlSeconds = integer(
+    "IDENTITY_GRANT_TTL_SECONDS",
+    environment.IDENTITY_GRANT_TTL_SECONDS,
+    365 * 24 * 60 * 60,
+    5 * 60,
+    5 * 365 * 24 * 60 * 60,
+  );
+  // Refresh tokens would promise a lifetime the connection does not have.
+  if (grantTtlSeconds < refreshTokenTtlSeconds)
+    throw new ConfigurationError(
+      `IDENTITY_GRANT_TTL_SECONDS (${grantTtlSeconds}) must not be lower than IDENTITY_REFRESH_TOKEN_TTL_SECONDS (${refreshTokenTtlSeconds})`,
+    );
+
   return {
     issuer,
     http: {
@@ -195,13 +216,8 @@ export const loadConfig = (
       60,
       24 * 60 * 60,
     ),
-    refreshTokenTtlSeconds: integer(
-      "IDENTITY_REFRESH_TOKEN_TTL_SECONDS",
-      environment.IDENTITY_REFRESH_TOKEN_TTL_SECONDS,
-      14 * 24 * 60 * 60,
-      5 * 60,
-      90 * 24 * 60 * 60,
-    ),
+    refreshTokenTtlSeconds,
+    grantTtlSeconds,
     signingKeyStagingSeconds: integer(
       "IDENTITY_SIGNING_KEY_STAGING_SECONDS",
       environment.IDENTITY_SIGNING_KEY_STAGING_SECONDS,

@@ -24,9 +24,15 @@ console, the Management API or `idctl`: people, service accounts,
 | `IDENTITY_CLIENT_METADATA_HOSTS` | any | Restricts metadata documents to these host names. |
 | `IDENTITY_NATIVE_REDIRECT_SCHEMES` | `cursor,vscode` | Private URI schemes native clients may redirect to. |
 | `IDENTITY_ACCESS_TOKEN_TTL_SECONDS` | `600` | Lifetime of access tokens. |
-| `IDENTITY_REFRESH_TOKEN_TTL_SECONDS` | `1209600` | Lifetime of refresh tokens (14 days). |
+| `IDENTITY_REFRESH_TOKEN_TTL_SECONDS` | `2592000` | How long a connection may stay unused (30 days). Every refresh issues a new refresh token with this lifetime. 5 minutes to 90 days. |
+| `IDENTITY_GRANT_TTL_SECONDS` | `31536000` | How long a connection lasts after consent, however often it is used (one year). Then the person has to connect the application again. Up to five years; the server does not start if it is lower than `IDENTITY_REFRESH_TOKEN_TTL_SECONDS`, so to end connections sooner lower both. Changes apply to new connections; existing ones keep their end date. |
 | `IDENTITY_REFRESH_TOKEN_RETRY_GRACE_SECONDS` | `0` | Deprecated and ignored. Reusing a rotated refresh token revokes the grant. |
 | `IDENTITY_SIGNING_KEY_STAGING_SECONDS`, `IDENTITY_SIGNING_KEY_VERIFICATION_SECONDS` | `300` / `900` | How long a new signing key is published before it may sign, and how long the previous one stays published afterwards. See [Rotating the signing key](administration.md#rotating-the-signing-key). |
+
+Both lifetimes apply in full to applications that request the `offline_access`
+scope with `prompt=consent`. Otherwise refresh tokens also end with the browser
+session in which the person signed in: on sign-out, or 8 hours after that
+browser last used the provider.
 
 ## Behind a reverse proxy
 

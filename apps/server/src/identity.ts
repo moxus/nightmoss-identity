@@ -180,6 +180,7 @@ export const initializeIdentity = async (
         requireSecondFactor: config.requireSecondFactor,
         accessTokenTtlSeconds: config.accessTokenTtlSeconds,
         refreshTokenTtlSeconds: config.refreshTokenTtlSeconds,
+        grantTtlSeconds: config.grantTtlSeconds,
         audit,
         ...(fetch === undefined ? {} : { fetch }),
       },

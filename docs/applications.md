@@ -132,3 +132,6 @@ With `IDENTITY_ALLOW_DYNAMIC_REGISTRATION=true` clients can register at
 URL can serve as the client ID. Such clients are always public, must use PKCE,
 show a consent page that names them as unverified, and can only receive the
 scopes listed in a resource's `dynamicClientScopes`.
+
+A registration that nobody authorizes is removed after one day. A used one stays
+at least one day longer than its last refresh token.

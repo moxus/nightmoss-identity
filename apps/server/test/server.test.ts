@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createLiveAccountAccessTokenValidator } from "../src/directory.js";
 import { test } from "node:test";
+import { identityId } from "@nightmoss-identity/identity-core";
 import { createLocalJWKSet, type JSONWebKeySet } from "jose";
 import {
   createAccessTokenValidator,
@@ -424,4 +425,68 @@ test("credentials and grants survive a new resource URL", async (t) => {
   });
   assert.equal(other.statusCode, 201, other.body);
   assert.equal((await clientCredentials(harness, credentials, { resource: "https://stock.example.test", scope: "orders:read" })).statusCode, 400);
+});
+
+test("a connection in use outlives the cleanup of expired entries and ends with the account", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2030-01-01T00:00:00Z") });
+  const connectedAt = Date.now();
+  const harness = await start(t);
+  await bootstrap(harness);
+  await assignTestResource(harness, "orders");
+  const { database, lifecycle } = harness.server.identity;
+  const tokens = await signIn(harness, {
+    clientId: "orders-spa",
+    redirectUri: "https://orders.example.test/callback",
+    // Without these two the tokens end with the browser session.
+    scope: "openid orders:read offline_access",
+    prompt: "consent",
+    resource: ORDERS,
+  });
+  const userId = identityId<"user">(String(claims(String(tokens.access_token)).sub));
+  const grants = async () =>
+    (await database.reads.oauthArtifacts.listByAccount(userId, "Grant", { limit: 50 })).items;
+  let refreshToken = String(tokens.refresh_token);
+  const refreshOnDay = async (day: number) => {
+    t.mock.timers.setTime(connectedAt + day * 24 * 60 * 60 * 1_000);
+    await database.transaction((repositories) =>
+      repositories.oauthArtifacts.deleteExpired(new Date().toISOString()),
+    );
+    const response = await harness.app.inject({
+      method: "POST",
+      url: `${harness.base}/token`,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: "orders-spa",
+        refresh_token: refreshToken,
+        resource: ORDERS,
+      }).toString(),
+    });
+    if (response.statusCode === 200)
+      refreshToken = String(response.json().refresh_token);
+    return response;
+  };
+  // More than 14 days apart, and together longer than one refresh token lasts.
+  for (const day of [20, 45, 70]) {
+    const refreshed = await refreshOnDay(day);
+    assert.equal(refreshed.statusCode, 200, `day ${day}: ${refreshed.body}`);
+  }
+  assert.ok((await grants()).length > 0);
+
+  // Somebody else has to disable the first administrator.
+  const login = "bea@example.test";
+  const issued = await lifecycle.createPendingUser({
+    actorId: userId, login, displayName: "Bea",
+  });
+  await lifecycle.redeemCredential({
+    credential: issued.credential, password: "Bb2!another-horse-staple",
+  });
+  const other = await database.reads.users.findByNormalizedLogin(login);
+  assert.ok(other);
+  await lifecycle.assignAdministrator({ actorId: userId, userId: other.id });
+  await lifecycle.disableUser({ actorId: other.id, userId });
+  assert.deepEqual(await grants(), []);
+  const refused = await refreshOnDay(71);
+  assert.equal(refused.statusCode, 400, refused.body);
+  assert.equal(refused.json().error, "invalid_grant");
 });

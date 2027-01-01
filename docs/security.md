@@ -5,7 +5,9 @@
 - Authorization code flow only, PKCE S256 required for every client. No
   implicit flow, no password grant.
 - Access tokens: 10 minutes, bound to one audience. Refresh tokens rotate on
-  every use; reuse of an old one revokes the whole grant.
+  every use; reuse of an old one revokes the whole grant. A connection ends
+  after 30 days without use and at the latest one year after consent
+  ([settings](configuration.md#environment)).
 - Stored only as SHA-256 digests: client secrets, refresh tokens,
   authorization codes, setup and recovery credentials.
 - Passwords: Argon2id, at least 12 characters with three of lower-case letters,
