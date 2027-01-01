@@ -81,6 +81,7 @@ docker run --rm -p 8080:8080 -v identity-data:/data \
   API, validating access tokens, who may use it
 - [Administration](docs/administration.md) — `idctl` and the Management API
 - [Security model](docs/security.md)
+- [Standards and their tests](docs/conformance.md)
 
 ## Repository layout
 
