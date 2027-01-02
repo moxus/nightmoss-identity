@@ -1,3 +1,17 @@
+diff --git a/lib/actions/grants/authorization_code.js b/lib/actions/grants/authorization_code.js
+index 37c823757a607971e78028f370a50f32e14d9200..e3e5bb56ef21414a82e4d3990a4b37df7f5c5920 100644
+--- a/lib/actions/grants/authorization_code.js
++++ b/lib/actions/grants/authorization_code.js
+@@ -121,6 +121,9 @@ export const handler = async function authorizationCodeHandler(ctx) {
+ 
+   if (richAuthorizationRequests.enabled && at.resourceServer) {
+     at.rar = await richAuthorizationRequests.rarForCodeResponse(ctx, at.resourceServer);
++  } else {
++    // A token for the userinfo endpoint carries no authorization details.
++    at.rar = undefined;
+   }
+ 
+   ctx.oidc.entity('AccessToken', at);
 diff --git a/lib/consts/client_attributes.js b/lib/consts/client_attributes.js
 index bf7199af63928f6a1a2127a901917e74290c7e47..3be405585800c70366dd204a7707edc12eb7b749 100644
 --- a/lib/consts/client_attributes.js

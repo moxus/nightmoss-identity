@@ -102,7 +102,8 @@ person [selected](resource-servers.md#selection-per-connection), when it was
 last used, when it ends if it is not used (`expiresAt`) and when it ends at the
 latest (`endsAt`). For resources with a selection every sign-in is a connection
 of its own; otherwise repeated sign-ins of one application in the same browser
-session share one.
+session share one. Such a shared connection ends with the browser session unless
+the application was granted `offline_access`.
 
 Ending a connection refuses its next refresh at once. An access token already
 issued stays valid at external APIs until it expires, 10 minutes by default.

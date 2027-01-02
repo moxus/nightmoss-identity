@@ -241,8 +241,9 @@ export const connect = async (
   page: Browser,
   selected: Readonly<Record<string, string>>,
   values: Record<string, string | undefined> = {},
+  resource = API,
 ) => {
-  const response = await exchange(app, await connectCode(page, selected, values));
+  const response = await exchange(app, await connectCode(page, selected, values), { resource });
   assert.equal(response.statusCode, 200, response.body);
   return response.json() as {
     access_token: string;

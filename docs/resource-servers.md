@@ -136,9 +136,9 @@ with the entries that person can share:
 
 - `identifier` never changes and ends up in the token. `name` is only shown.
 - `actions` are levels in ascending order; each one includes those before it.
-  The person chooses the highest level per entry. An action is offered only if
-  the client was granted a scope ending in `:<action>`, for example
-  `notes:write`.
+  The person chooses the highest level per entry. If the resource has a scope
+  ending in `:<action>`, for example `notes:write`, that level and the ones above
+  it are offered only to a client that requested the scope.
 - Answer `403` for a person the API does not know and `[]` for one who has
   nothing to share. Redirects are not followed; the answer must arrive within 5
   seconds and have at most 500 entries and 256 KiB.
@@ -183,7 +183,9 @@ The API must
 
 A client may send `authorization_details` itself. The consent page then offers only
 those entries. In a token request the parameter narrows the selection for
-that one token; asking for more fails with `invalid_authorization_details`.
+that one token; asking for more fails with `invalid_authorization_details`. A
+refused refresh request can be corrected and repeated. An authorization code is
+used up by the attempt, so the sign-in has to start again.
 
 ### Changing it later
 

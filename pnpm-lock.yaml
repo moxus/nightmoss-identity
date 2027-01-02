@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  oidc-provider@9.10.0: 52728dd60950799ed5b0be1e10e5cfd67722f0bdfddcad2c59a13a732d4f7768
+  oidc-provider@9.10.0: 284e65df662578843504aa50a994bd03ea788dae316184da8d5d5a42d3668673
 
 importers:
 
@@ -167,7 +167,7 @@ importers:
         version: 5.12.8
       oidc-provider:
         specifier: ~9.10.0
-        version: 9.10.0(patch_hash=52728dd60950799ed5b0be1e10e5cfd67722f0bdfddcad2c59a13a732d4f7768)
+        version: 9.10.0(patch_hash=284e65df662578843504aa50a994bd03ea788dae316184da8d5d5a42d3668673)
       qrcode-generator:
         specifier: 2.0.4
         version: 2.0.4
@@ -1709,7 +1709,7 @@ snapshots:
 
   obug@3.0.0: {}
 
-  oidc-provider@9.10.0(patch_hash=52728dd60950799ed5b0be1e10e5cfd67722f0bdfddcad2c59a13a732d4f7768):
+  oidc-provider@9.10.0(patch_hash=284e65df662578843504aa50a994bd03ea788dae316184da8d5d5a42d3668673):
     dependencies:
       '@koa/cors': 5.0.0
       '@koa/router': 15.7.2(koa@3.3.1)

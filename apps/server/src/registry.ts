@@ -105,6 +105,13 @@ const list = async (
   return artifacts;
 };
 
+interface RefreshTokenPayload {
+  readonly clientId: string;
+  readonly iat: number;
+  readonly exp: number;
+  readonly expiresWithSession?: boolean;
+  readonly sessionUid?: string;
+}
 interface GrantPayload {
   readonly clientId: string;
   readonly iat: number;
@@ -378,13 +385,36 @@ export class IdentityRegistry {
       this.listApplications(),
       this.listResources(),
     ]);
-    const newest = new Map<string, { readonly iat: number; readonly exp: number }>();
+    const sessions = new Map<string, Promise<OAuthArtifact | null>>();
+    const sessionOf = (uid: string) => {
+      const session = sessions.get(uid) ?? reads.oauthArtifacts.findByUid("Session", uid);
+      sessions.set(uid, session);
+      return session;
+    };
+    const newest = new Map<string, RefreshTokenPayload>();
     for (const token of tokens) {
-      const payload = recordPayload<{ readonly iat: number; readonly exp: number }>(token);
+      const payload = recordPayload<RefreshTokenPayload>(token);
       if (token.grantId === undefined || !isCurrent(token, now)) continue;
+      if (payload.expiresWithSession === true) {
+        // Without offline access a token needs its browser session, and only
+        // the grant that session currently has for the application.
+        const session = await sessionOf(payload.sessionUid ?? "");
+        const authorizations = session?.payload.authorizations as
+          | Readonly<Record<string, { readonly grantId?: string }>>
+          | undefined;
+        if (
+          session === null || !isCurrent(session, now) ||
+          session.payload.accountId !== userId ||
+          authorizations?.[payload.clientId]?.grantId !== token.grantId
+        )
+          continue;
+      }
       if (payload.iat >= (newest.get(token.grantId)?.iat ?? 0)) newest.set(token.grantId, payload);
     }
     const names = new Map(applications.items.map(({ clientId, name }) => [clientId, name]));
+    const nameOf = async (indicator: string) =>
+      resources.find((item) => item.resource === indicator)?.name ??
+      (await this.resourceByIndicator(indicator))?.name;
     const items = await Promise.all(grants.flatMap((grant) => {
       const token = newest.get(grant.id);
       if (token === undefined || !isCurrent(grant, now)) return [];
@@ -394,14 +424,16 @@ export class IdentityRegistry {
         clientId,
         clientName: names.get(clientId) ?? clientId,
         resources: await Promise.all(Object.entries(granted).map(async ([resource, scope]) => {
-          const name = resources.find((item) => item.resource === resource)?.name ??
-            (await this.resourceByIndicator(resource))?.name;
+          const name = await nameOf(resource);
+          // Scopes and selection may name different URLs of one resource.
+          const same = await Promise.all(rar.map(async ({ locations: [location = ""] }) =>
+            location === resource || (name !== undefined && await nameOf(location) === name)));
           return {
             ...(name === undefined ? {} : { name }),
             resource,
             scopes: scope.split(" "),
             authorizationDetails: rar
-              .filter(({ locations }) => locations.includes(resource))
+              .filter((_, index) => same[index])
               .map(({ type, identifier, actions }) => ({ type, identifier, actions })),
           };
         })),

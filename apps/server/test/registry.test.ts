@@ -406,6 +406,15 @@ test("an administrator turns the selection per connection on and off", async (t)
     name: "orders", resource, scopes: ["orders:read"],
     authorizationDetails: [{ type: details.type, identifier: "south", actions: ["read"] }],
   }]]);
+  // The record stays complete when the application uses an earlier URL.
+  await change({ resource: "https://orders.example.test/v2" });
+  const moved = "https://orders.example.test/v2";
+  const earlier = await connect(JSON.stringify([moved, "north"]));
+  const [shown] = (await listed()).filter(({ id }) => id === idOf(earlier));
+  assert.deepEqual(shown!.resources.map(({ name, authorizationDetails }) => [name, authorizationDetails]), [
+    ["orders", [{ type: details.type, identifier: "north", actions: ["read"] }]],
+  ]);
+  await change({ resource });
   const end = (path: string) => harness.app.inject({ method: "DELETE", url: path, headers });
   assert.equal((await harness.app.inject({ url: connections })).statusCode, 401);
   assert.equal((await end(`${harness.base}/v1/users/${account.json().id}/connections/${idOf(first)}`)).statusCode, 404);
@@ -420,6 +429,16 @@ test("an administrator turns the selection per connection on and off", async (t)
   ]);
 
   assert.equal("authorizationDetails" in (await change({ authorizationDetails: null })), false);
+  const count = (await listed()).length;
   const open = claims((await login()).access_token!);
+  assert.equal((await listed()).length, count + 1);
+  const { oauthArtifacts } = harness.server.identity.database.reads;
+  const sessions = (await oauthArtifacts.listByModel("Session", { limit: 200 })).items;
+  await harness.server.identity.database.transaction(async (repositories) => {
+    for (const { id } of sessions) await repositories.oauthArtifacts.destroy("Session", id);
+  });
+  const left = await listed();
+  assert.ok(left.length > 0 && left.every(({ resources }) => resources.some(({ authorizationDetails }) => authorizationDetails.length > 0)),
+    "without its browser session only a connection with a selection can go on");
   assert.equal("authorization_details" in open, false);
 });

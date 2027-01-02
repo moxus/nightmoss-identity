@@ -36,6 +36,7 @@ Own rules on top of the standards:
 | A selection lasts as long as the connection | “a selection survives until the connection ends” |
 | A limited connection never becomes an unlimited one | “turning the selection off ends limited connections instead of widening them” |
 | No access if the API cannot name its entries | “a resource that cannot answer leads to no access” |
+| A connection with a selection does not end another connection of the application | “a connection with a selection leaves the application's other connection alone” |
 | A single connection can be ended | “an administrator turns the selection per connection on and off” |
 
 ## Deliberate limits

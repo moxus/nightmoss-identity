@@ -231,14 +231,15 @@ export const offeredOptions = (
       ({ identifier }) => identifier === option.identifier,
     );
     if (requested !== undefined && wanted === undefined) continue;
-    const actions = option.actions.filter(
+    // Every permission includes the ones before it, so the first one that is
+    // not permitted ends the list.
+    const end = option.actions.findIndex(
       (action) =>
-        permittedByScope(action) &&
-        (wanted === undefined || wanted.actions.includes(action)),
+        !permittedByScope(action) ||
+        (wanted !== undefined && !wanted.actions.includes(action)),
     );
-    // Every permission builds on the first one.
-    if (actions.length > 0 && actions[0] === option.actions[0])
-      offered.push({ ...option, actions });
+    const actions = end < 0 ? option.actions : option.actions.slice(0, end);
+    if (actions.length > 0) offered.push({ ...option, actions });
   }
   return offered;
 };

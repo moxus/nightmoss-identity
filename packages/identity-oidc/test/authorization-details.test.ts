@@ -17,6 +17,8 @@ import {
   FORM,
   DAY_MS,
   notes,
+  VERIFIER,
+  WEB_REDIRECT,
   plain,
   folders,
   detail,
@@ -266,6 +268,8 @@ test("unknown and malformed details are refused", async (t) => {
     [[detail("folder-1", ["read"], { locations: [API, OTHER] })], "invalid_authorization_details"],
     [[detail("folder-1", ["read"], { locations: [API.toUpperCase()] })], "invalid_authorization_details"],
     [[detail("folder-1"), detail("folder-1", ["read", "write"])], "invalid_authorization_details"],
+    ...["constructor", "toString", "__proto__", "hasOwnProperty"].map((type): [unknown, string] =>
+      [[{ ...detail("folder-1"), type }], "invalid_authorization_details"]),
     [{ type: TYPE }, "invalid_request"],
     ["x", "invalid_request"],
   ];
@@ -370,7 +374,6 @@ test("connections made before a resource required a selection get no more tokens
     }),
   );
   assert.match(response.body, /checked> <span>Home/u);
-
 });
 
 test("turning the selection off ends limited connections instead of widening them", async (t) => {
@@ -480,4 +483,52 @@ test("an options URL must be HTTPS and free of credentials", () => {
       TypeError,
       optionsUrl,
     );
+});
+
+test("a connection with a selection leaves the application's other connection alone", async (t) => {
+  const { app } = await start(t);
+  const page = browser(app);
+  const ordinary = await connect(app, page, {}, { resource: OTHER, scope: "plain:read" }, OTHER);
+  const first = await refresh(app, ordinary.refresh_token);
+  assert.equal(first.statusCode, 200, first.body);
+  const limited = await connect(app, page, { "folder-1": "read" });
+  const second = await refresh(app, first.json().refresh_token);
+  assert.equal(second.statusCode, 200, second.body);
+  assert.equal((await refresh(app, limited.refresh_token)).statusCode, 200);
+});
+
+test("permissions are offered without gaps", async (t) => {
+  const { app } = await start(t);
+  const { response } = await openConsent(browser(app), authorizationUrl({ scope: "notes:read notes:manage" }));
+  assert.match(response.body, /value="read"/u);
+  assert.doesNotMatch(response.body, /value="manage"/u);
+});
+
+test("a token without a resource carries and reports no details", async (t) => {
+  const { app } = await start(t);
+  const code = await connectCode(browser(app), { "folder-1": "read" }, { scope: "openid notes:read" });
+  const response = await redeem(app, {
+    grant_type: "authorization_code", code, redirect_uri: WEB_REDIRECT, code_verifier: VERIFIER,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().authorization_details, undefined);
+  const next = await refresh(app, response.json().refresh_token, { resource: API });
+  assert.deepEqual(next.json().authorization_details, [detail("folder-1")]);
+});
+
+test("every requested resource needs its own selection", async (t) => {
+  const second: IdentityResourceServer = {
+    ...notes, name: "second", resource: "https://second.example.test/mcp", audience: "https://second.example.test/mcp",
+  };
+  const { app } = await start(t, { extra: { resources: [notes, second] } });
+  const page = browser(app);
+  // Details for one resource do not limit the other.
+  const url = `${authorizationUrl({ authorization_details: JSON.stringify([detail("folder-1")]) })}&resource=${encodeURIComponent(second.resource)}`;
+  const consent = await openConsent(page, url);
+  assert.equal(consent.response.statusCode, 200, consent.response.body);
+  assert.equal(consent.response.body.match(/ checked>/gu)?.length, 1);
+  assert.equal(consent.response.body.match(/name="entry"/gu)?.length, 1 + folders.length);
+  const refused = await page.request(`${consent.url}/confirm`, selectionForm(consent.response.body, { "folder-1": "read" }));
+  assert.equal(refused.statusCode, 400);
+  assert.match(refused.body, /Select at least one entry in second/u);
 });

@@ -157,8 +157,19 @@ interface SessionContext {
         readonly authenticationVersion?: unknown;
       };
     };
+    readonly entities?: {
+      readonly Grant?: { readonly clientId?: string; readonly rar?: readonly unknown[] };
+    };
   };
 }
+
+/** The browser session's grant per client. */
+type SessionAuthorizations = Readonly<
+  Record<string, Readonly<Record<string, unknown>> & { readonly grantId?: string }>
+>;
+
+const hasSelection = (grant: unknown): boolean =>
+  ((grant as { readonly rar?: readonly unknown[] } | undefined)?.rar ?? []).length > 0;
 
 interface OidcGrantContext extends OidcContext {
   readonly method?: string;
@@ -777,10 +788,27 @@ export const createIdentityOidcRuntime = (
         : loaded?.payload.accountId === accountId
           ? loaded?.payload["authenticationVersion"]
           : undefined;
+    // oidc-provider makes every new grant the one of this browser session,
+    // which ends the connection that depended on the previous one. Grants with
+    // a selection do not depend on the session, so it keeps what it had.
+    const authorizations = value.payload["authorizations"] as SessionAuthorizations | undefined;
+    const grant = context?.oidc?.entities?.Grant;
+    const clientId = grant?.clientId;
+    const previous = loaded?.payload.accountId === accountId
+      ? (loaded?.payload["authorizations"] as SessionAuthorizations | undefined)
+      : undefined;
+    const kept =
+      authorizations === undefined || clientId === undefined || !hasSelection(grant)
+        ? undefined
+        : {
+            ...authorizations,
+            [clientId]: { ...authorizations[clientId], grantId: previous?.[clientId]?.grantId },
+          };
     const bound = {
       ...value,
       payload: {
         ...value.payload,
+        ...(kept === undefined ? {} : { authorizations: kept }),
         ...(accountId === undefined ? {} : { authenticationVersion }),
       },
     };
@@ -799,7 +827,8 @@ export const createIdentityOidcRuntime = (
       if (model === "Session") {
         const session = await currentSession(await hashedArtifacts.find(model, id));
         if (session !== null && Provider.ctx !== undefined)
-          loadedSessions.set(Provider.ctx, session);
+          // oidc-provider changes the returned object in place.
+          loadedSessions.set(Provider.ctx, structuredClone(session));
         return session;
       }
       if (model === "Interaction") {
@@ -945,8 +974,6 @@ export const createIdentityOidcRuntime = (
     },
   ));
 
-  const hasSelection = (grant: unknown): boolean =>
-    ((grant as { readonly rar?: readonly unknown[] } | undefined)?.rar ?? []).length > 0;
   /**
    * A limited connection must not become an unlimited one because an
    * administrator turned the selection off for its resource.
@@ -972,8 +999,9 @@ export const createIdentityOidcRuntime = (
   };
 
   /**
-   * Runs before a code or refresh token is spent: tokens for a resource that
-   * needs a selection require one, and a request can only narrow it.
+   * Tokens for a resource that needs a selection require one, and a request
+   * can only narrow it. Runs before a refresh token is replaced, so a refused
+   * request does not use it up; an authorization code is used up by then.
    */
   const checkTokenDetails = async (
     params: { readonly resource?: string | readonly string[]; readonly authorization_details?: string },
@@ -1430,6 +1458,9 @@ export const createIdentityOidcRuntime = (
   } as unknown as Configuration;
 
   const provider = new Provider(options.issuer, configuration);
+  // Type names come from requests: "constructor" must not find anything.
+  // The provider checks for a plain object, so this can only happen here.
+  Object.setPrototypeOf(detailTypes, null);
   provider.proxy = true;
   const callback = provider.callback();
   // Self-registered clients expire unless somebody actually uses them. They
@@ -1761,11 +1792,12 @@ export const createIdentityOidcRuntime = (
               );
             if (answer.status !== "available")
               return { failed: name, reason: answer.status };
+            const wanted = requested?.filter(({ locations }) => locations[0] === resource.resource);
             const offered = offeredOptions(
               answer.options,
               resource,
               new Set(scopes),
-              requested?.filter(({ locations }) => locations[0] === resource.resource),
+              wanted?.length === 0 ? undefined : wanted,
             );
             if (offered.length === 0) return { failed: name, reason: "nothing-offered" };
             selections.push({ resource: resource.resource, type: resource.authorizationDetails.type, name, options: offered });
@@ -1806,13 +1838,17 @@ export const createIdentityOidcRuntime = (
           // An application that asked for specific entries sees them
           // preselected; the person can still remove them.
           const preselected = new Map<string, string>();
-          if (details.params.authorization_details !== undefined)
+          const requested = new Set(
+            (parseDetails(details.params.authorization_details) ?? []).flatMap(({ locations }) => locations),
+          );
+          if (requested.size > 0)
             for (const selection of loaded.selections)
               for (const option of selection.options)
-                preselected.set(
-                  selectionKey(selection.resource, option.identifier),
-                  option.actions.at(-1) ?? "",
-                );
+                if (requested.has(selection.resource))
+                  preselected.set(
+                    selectionKey(selection.resource, option.identifier),
+                    option.actions.at(-1) ?? "",
+                  );
           return reply.code(retry === undefined ? 200 : 400).send(
             consentPage({
               branding,
@@ -1864,9 +1900,15 @@ export const createIdentityOidcRuntime = (
               error: "What you can select has changed. Check your selection and allow it again.",
               selected,
             };
-          return details.length === 0
-            ? { error: "Select at least one entry, or deny the request.", selected }
-            : { details };
+          const empty = selections.find(
+            ({ resource }) => !details.some(({ locations }) => locations[0] === resource),
+          );
+          return empty === undefined
+            ? { details }
+            : {
+                error: `Select at least one entry${selections.length > 1 ? ` in ${empty.name}` : ""}, or deny the request.`,
+                selected,
+              };
         };
 
         scope.get(`${interactionRoot}/:uid`, async (request, reply) => {
